@@ -306,7 +306,7 @@ python -c "import database; database.test_firestore_connection()"
 
 | Spending Analytics & Budget Plan | Voice Assistant & Authentication |
 |---|---|
-| ![Spending Analytics](docs/screenshots/analytics-view.png) | ![Firebase Authentication](docs/screenshots/auth-screen.png) |
+| ![Spending Analytics](docs/screenshots/spending-analytics.png) | ![Firebase Authentication](docs/screenshots/firebase-authentication.png) |
 
 ---
 
