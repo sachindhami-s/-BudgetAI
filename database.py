@@ -5,6 +5,7 @@ Initializes the Firebase Admin SDK using the local service account key
 and exposes a reusable Firestore client interface.
 """
 
+import copy
 import os
 from datetime import datetime
 from typing import List, Dict, Any, Optional
@@ -17,6 +18,58 @@ BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 SERVICE_ACCOUNT_PATH = os.path.join(BASE_DIR, "firebase", "serviceAccountKey_NEW.json")
 
 _db = None
+
+DEFAULT_USER_PREFERENCES: Dict[str, Any] = {
+    "currency": "INR",
+    "date_format": "DD/MM/YYYY",
+    "theme": "Dark",
+    "ai_assistant": True,
+    "voice_assistant": True,
+    "speech_responses": True,
+    "react_reasoning": True,
+    "budget_alerts": True,
+    "savings_alerts": True,
+    "expense_alerts": True,
+    "ai_notifications": True,
+}
+
+
+def _validate_uid(uid: str) -> str:
+    """Validates a Firebase UID before using it in Firestore document paths."""
+    clean_uid = str(uid).strip() if uid is not None else ""
+    if not clean_uid or "/" in clean_uid:
+        raise ValueError("Invalid Firebase UID.")
+    return clean_uid
+
+
+def default_user_state(email: str = "") -> Dict[str, Any]:
+    """Returns clean, isolated default financial state for a real user account."""
+    return {
+        "monthly_budget": None,
+        "savings_goal": 0.0,
+        "budget_plan": {},
+        "profile": {
+            "name": "",
+            "role": "Personal",
+            "email": str(email or "").strip(),
+            "phone": "",
+            "dob": "",
+            "location": "",
+            "member_since": datetime.now().strftime("%b %Y"),
+            "currency": "INR",
+            "default_category": "food & dining",
+        },
+        "preferences": copy.deepcopy(DEFAULT_USER_PREFERENCES),
+        "notifications": [],
+        "memory": {
+            "turns": [],
+            "context": {
+                "monthly_budget": None,
+                "savings_goal": 0.0,
+                "user_preferences": {},
+            },
+        },
+    }
 
 
 def _initialize_firebase():
@@ -47,15 +100,17 @@ def save_expense(uid: str, expense: Dict[str, Any]) -> Dict[str, Any]:
     Saves an expense document to Cloud Firestore under:
     users/{firebase_uid}/expenses/{expense_id}
     """
-    if not uid:
-        raise ValueError("User UID is required to save an expense.")
+    clean_uid = _validate_uid(uid)
 
     db = get_firestore_client()
-    expenses_ref = db.collection("users").document(str(uid)).collection("expenses")
+    expenses_ref = db.collection("users").document(clean_uid).collection("expenses")
 
     exp_id = expense.get("id")
     if exp_id is not None:
-        doc_ref = expenses_ref.document(str(exp_id))
+        exp_id_str = str(exp_id).strip()
+        if not exp_id_str or "/" in exp_id_str:
+            raise ValueError("Invalid expense ID.")
+        doc_ref = expenses_ref.document(exp_id_str)
     else:
         doc_ref = expenses_ref.document()
         exp_id = doc_ref.id
@@ -84,9 +139,10 @@ def get_expenses(uid: str) -> List[Dict[str, Any]]:
     """
     if not uid:
         return []
+    clean_uid = _validate_uid(uid)
 
     db = get_firestore_client()
-    expenses_ref = db.collection("users").document(str(uid)).collection("expenses")
+    expenses_ref = db.collection("users").document(clean_uid).collection("expenses")
     docs = expenses_ref.stream()
 
     expenses = []
@@ -117,24 +173,104 @@ def delete_expense(uid: str, expense_id: Any) -> bool:
     """
     if not uid or expense_id is None:
         return False
+    clean_uid = _validate_uid(uid)
+    exp_id_str = str(expense_id).strip()
+    if not exp_id_str or "/" in exp_id_str:
+        return False
 
     db = get_firestore_client()
-    expenses_ref = db.collection("users").document(str(uid)).collection("expenses")
+    expenses_ref = db.collection("users").document(clean_uid).collection("expenses")
 
-    doc_ref = expenses_ref.document(str(expense_id))
+    doc_ref = expenses_ref.document(exp_id_str)
     doc = doc_ref.get()
     if doc.exists:
         doc_ref.delete()
         return True
 
-    alt_id = str(int(expense_id)) if str(expense_id).isdigit() else None
-    if alt_id and alt_id != str(expense_id):
+    alt_id = str(int(exp_id_str)) if exp_id_str.isdigit() else None
+    if alt_id and alt_id != exp_id_str:
         doc_ref = expenses_ref.document(alt_id)
         if doc_ref.get().exists:
             doc_ref.delete()
             return True
 
     return False
+
+
+def get_user_state(uid: str, email: str = "") -> Dict[str, Any]:
+    """
+    Retrieves user-specific financial metadata from Cloud Firestore under:
+    users/{firebase_uid}
+    Returns clean defaults for fields not yet configured by the user.
+    """
+    clean_uid = _validate_uid(uid)
+    state = default_user_state(email=email)
+
+    db = get_firestore_client()
+    doc = db.collection("users").document(clean_uid).get()
+    data = (doc.to_dict() or {}) if doc.exists else {}
+
+    if "monthly_budget" in data:
+        mb = data.get("monthly_budget")
+        state["monthly_budget"] = float(mb) if mb is not None else None
+    if "savings_goal" in data and data.get("savings_goal") is not None:
+        state["savings_goal"] = float(data.get("savings_goal"))
+    if isinstance(data.get("budget_plan"), dict):
+        state["budget_plan"] = {
+            str(k).lower(): float(v) for k, v in data["budget_plan"].items()
+        }
+    if isinstance(data.get("profile"), dict):
+        state["profile"].update(data["profile"])
+    if email and not state["profile"].get("email"):
+        state["profile"]["email"] = str(email).strip()
+    if isinstance(data.get("preferences"), dict):
+        state["preferences"].update(data["preferences"])
+    if isinstance(data.get("notifications"), list):
+        state["notifications"] = list(data["notifications"])[:50]
+    if isinstance(data.get("memory"), dict):
+        mem = data["memory"]
+        if isinstance(mem.get("turns"), list):
+            state["memory"]["turns"] = list(mem["turns"])[-50:]
+        if isinstance(mem.get("context"), dict):
+            state["memory"]["context"].update(mem["context"])
+
+    return state
+
+
+def save_user_state(uid: str, updates: Dict[str, Any]) -> None:
+    """
+    Persists partial or full user-specific financial state under:
+    users/{firebase_uid}
+    """
+    clean_uid = _validate_uid(uid)
+    payload = copy.deepcopy(updates)
+    if "notifications" in payload and isinstance(payload["notifications"], list):
+        payload["notifications"] = payload["notifications"][:50]
+    if "memory" in payload and isinstance(payload["memory"], dict):
+        turns = payload["memory"].get("turns")
+        if isinstance(turns, list):
+            payload["memory"]["turns"] = turns[-50:]
+    payload["updated_at"] = datetime.now().isoformat()
+
+    db = get_firestore_client()
+    db.collection("users").document(clean_uid).set(payload, merge=True)
+
+
+def reset_user_data(uid: str, email: str = "") -> Dict[str, Any]:
+    """
+    Resets only the specified authenticated user's Firestore expenses and state
+    back to clean, empty defaults (without injecting sample data).
+    """
+    clean_uid = _validate_uid(uid)
+    db = get_firestore_client()
+    user_ref = db.collection("users").document(clean_uid)
+
+    for doc in user_ref.collection("expenses").stream():
+        doc.reference.delete()
+
+    clean_state = default_user_state(email=email)
+    user_ref.set({**clean_state, "updated_at": datetime.now().isoformat()})
+    return clean_state
 
 
 def test_firestore_connection() -> bool:

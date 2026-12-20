@@ -51,10 +51,10 @@ Most simple budgeting scripts and generic LLM chat interfaces struggle with two 
   - **Overview:** Live KPI cards (Monthly Budget, Total Spent, Remaining Budget, Savings Target, Discretionary Funds) and recent activity.
   - **Expenses:** Add, inspect, filter, delete, and export transactions (with date, category, and payment mode such as `UPI`, `Card`, `Cash`).
   - **Analytics:** Live SVG category donut chart, payment mode distribution, budget utilization progress bar, and automated insights.
-  - **Budget Plan:** Per-category budget allocation management and consumption tracking.
+  - **Budget Plan:** Monthly budget control, per-category spending allocation tracking, and Firestore-backed budget plan support.
   - **Savings Goals:** Configure protected savings targets and monitor discretionary safety buffers.
-  - **Chat with AI & Voice Assistant:** Natural language agent chat plus browser voice input/output via Web Speech API (`SpeechRecognition` and `speechSynthesis`).
-  - **Reports & Settings:** Financial audit tables, CSV export, profile management, preferences (`INR`/`USD`, date format, Dark/Light theme), and notification center.
+  - **Chat with AI & Voice Assistant:** Natural language agent chat with conversation history recall plus browser voice input/output via Web Speech API (`SpeechRecognition` and `speechSynthesis`).
+  - **Reports & Settings:** Financial audit tables, profile management, preferences (`INR`/`USD`, date format, Dark/Light theme, password update), and notification center.
 - **Multiple Execution Interfaces:** Full HTTP web application (`web_server.py`), Streamlit interface (`app.py`), interactive/demo CLI (`main.py`), and Jupyter notebook walkthrough (`demo.ipynb`).
 
 ---
@@ -121,16 +121,23 @@ Every affordability question explicitly inspects live ledger totals and subtract
 
 ### Backend (`web_server.py` & `database.py`)
 
-Built on Python's standard-library `http.server` (`HTTPServer`, `BaseHTTPRequestHandler`) and `urllib.parse`, `web_server.py` serves static assets and exposes JSON REST endpoints on port `8080`:
+Built on Python's standard-library `http.server` (`ThreadingHTTPServer`, `BaseHTTPRequestHandler`) and `urllib.parse`, `web_server.py` serves public frontend files via an explicit allowlist (`/`, `/index.html`, `/firebase-auth.js`, rejecting `.py`, `.json`, `.env`, `.zip`, `.git/`, and `firebase/` paths) and exposes JSON REST endpoints on port `8080`:
 
-- **GET Endpoints:** `/`, `/index.html`, `/api/state`, `/api/budget-plan`, `/api/profile`, `/api/notifications`, `/api/preferences`, `/api/auth/status`, `/api/auth/me`
-- **POST Endpoints:** `/api/chat`, `/api/expense/add`, `/api/expense/delete`, `/api/budget/set`, `/api/savings/set`, `/api/budget-plan/set`, `/api/profile/set`, `/api/notifications/clear`, `/api/preferences`, `/api/auth/login`, `/api/auth/logout`, `/api/reset`
+- **Public Lifecycle Endpoints:** `/api/auth/status`, `/api/auth/logout`, and `/api/auth/login` (local password fallback disabled with HTTP `403`; Firebase Authentication required).
+- **Protected GET Endpoints (Firebase ID Token Required):** `/api/auth/me`, `/api/state`, `/api/budget-plan`, `/api/profile`, `/api/notifications`, `/api/preferences`.
+- **Protected POST Endpoints (Firebase ID Token Required):** `/api/chat`, `/api/expense/add`, `/api/expense/delete`, `/api/budget/set`, `/api/savings/set`, `/api/budget-plan/set`, `/api/profile/set`, `/api/notifications/clear`, `/api/preferences`, `/api/reset`.
 
-When an authenticated Firebase ID token is supplied in the `Authorization: Bearer <ID_TOKEN>` header, `web_server.py` delegates expense reads, writes, and deletes to `database.py`, which stores documents under `users/{firebase_uid}/expenses/{expense_id}` in Cloud Firestore.
+Every protected `/api/*` request validates the `Authorization: Bearer <ID_TOKEN>` header through `get_authenticated_user()`, derives `uid` strictly from the verified Firebase ID token, and instantiates request-scoped `BudgetTools`, `AgentMemory`, and `PersonalBudgetAgent` objects (`_build_user_context()`). No shared global financial state or automatic sample data is injected into authenticated user accounts.
+
+All user-specific data is persisted per Firebase UID in Cloud Firestore via `database.py`:
+
+- **`users/{firebase_uid}`:** Stores `monthly_budget`, `savings_goal`, `budget_plan`, `profile`, `preferences`, `notifications`, and `memory` (recent conversation turns up to 50 and persisted context variables).
+- **`users/{firebase_uid}/expenses/{expense_id}`:** Stores isolated per-user expense documents.
+- **`POST /api/reset`:** Resets only the currently authenticated user's Firestore expenses and state back to clean defaults.
 
 ### Frontend (`index.html` & `firebase-auth.js`)
 
-`index.html` implements a single-page application in HTML5, CSS3, and vanilla JavaScript ES modules featuring CSS-variable theming (`dark`/`light`), responsive cards, dynamic SVG visualizations, Web Speech API voice commands, and real-time synchronization with the backend API.
+`index.html` implements a single-page application in HTML5, CSS3, and vanilla JavaScript ES modules featuring CSS-variable theming (`dark`/`light`), an authentication gate, responsive cards, dynamic SVG visualizations, Web Speech API voice commands, and Bearer-token authenticated API calls (`authorizedFetch()`). On sign-out or account switch, user-specific frontend state is cleared before loading the active user's persisted Firestore workspace.
 
 ---
 
@@ -142,10 +149,10 @@ BudgetAI integrates **Firebase Authentication (Web SDK v10.12.2 ESM)** in `fireb
    - Email & Password Sign-In / Sign-Up (`signInWithEmailAndPassword`, `createUserWithEmailAndPassword`)
    - Google OAuth Sign-In (`GoogleAuthProvider`, `signInWithPopup`)
    - Password Reset & In-App Password Change (`sendPasswordResetEmail`, `confirmPasswordReset`, `reauthenticateWithCredential`, `updatePassword`)
-   - Enforces `browserSessionPersistence` so sessions stay scoped to the browser session.
-2. **Backend Token Bridge (`/api/auth/me` & `get_authenticated_user`):**
-   - The frontend retrieves a short-lived ID token via `auth.currentUser.getIdToken()` and passes it as a Bearer token.
-   - `web_server.py` verifies the token via `firebase_admin.auth.verify_id_token(token)` and isolates Cloud Firestore queries to the verified `uid`.
+   - Awaits `setPersistence(auth, browserSessionPersistence)` and `auth.authStateReady()` before triggering workspace initialization.
+2. **Backend Token Bridge & Strict Isolation (`/api/auth/me` & `get_authenticated_user`):**
+   - The frontend obtains a short-lived ID token via `auth.currentUser.getIdToken()` and attaches it to every protected request (`Authorization: Bearer <ID_TOKEN>`).
+   - `web_server.py` verifies the token via `firebase_admin.auth.verify_id_token(token)` (returning HTTP `401` on missing, malformed, expired, or invalid tokens) and isolates all Cloud Firestore reads and writes to the verified `uid`.
 
 > **Security Note:** Never commit `firebase/serviceAccountKey*.json` or any Firebase Admin private key to version control. Always keep private credentials local and excluded via `.gitignore`.
 
@@ -157,7 +164,7 @@ BudgetAI integrates **Firebase Authentication (Web SDK v10.12.2 ESM)** in `fireb
 |---|---|
 | **Language** | Python 3.x |
 | **Agentic Core** | Custom Plan-Act (ReAct) Engine (`agent.py`, `tools.py`, `memory.py`) |
-| **Backend Web Server** | Python `http.server`, `json`, `urllib.parse`, `mimetypes` |
+| **Backend Web Server** | Python `http.server` (`ThreadingHTTPServer`), `json`, `urllib.parse` |
 | **Cloud Auth & Database** | Firebase Auth Web SDK v10.12.2, `firebase-admin` (Auth + Cloud Firestore) |
 | **Frontend UI** | HTML5, CSS3, Vanilla JavaScript (ES Modules), Web Speech API, Google Fonts (`Inter`, `Outfit`) |
 | **Alternative UIs & Notebook** | Streamlit, Pandas (`app.py`), CLI (`main.py`), Jupyter Notebook (`demo.ipynb`) |
@@ -173,7 +180,7 @@ personalbudgetagentsubmission/
 ├── tools.py                # BudgetTools class & financial tool definitions
 ├── memory.py               # AgentMemory & Turn dataclass for multi-turn state
 ├── database.py             # Firebase Admin & Cloud Firestore CRUD operations
-├── web_server.py           # HTTPServer REST API & static file server (port 8080)
+├── web_server.py           # Threaded HTTP REST API, Firebase token guard & static allowlist (port 8080)
 ├── index.html              # Multi-view web dashboard SPA & interactive client UI
 ├── firebase-auth.js        # Firebase Web SDK v10 authentication & token bridge
 ├── app.py                  # Interactive Streamlit dashboard UI
@@ -216,10 +223,10 @@ personalbudgetagentsubmission/
    pip install -r requirements.txt
    ```
 
-4. **Configure Firebase Admin Credentials (Optional / For Cloud Firestore Persistence):**
+4. **Configure Firebase Admin Credentials (Required for Web Dashboard Persistence):**
    - Download your Firebase Admin SDK private key from **Firebase Console → Project Settings → Service Accounts**.
    - Place the key locally at `firebase\serviceAccountKey_NEW.json` (this path is automatically ignored by `.gitignore`).
-   - If running without a service account key, `web_server.py` logs a startup warning and runs using in-memory session state for non-authenticated workflows.
+   - All protected web API endpoints require valid Firebase Authentication and Cloud Firestore access (returning HTTP `401` when unauthenticated and HTTP `500` if Firestore credentials are unavailable). The offline CLI (`main.py`), Streamlit UI (`app.py`), and unit tests (`test_agent.py`) run standalone without Firebase credentials.
 
 ---
 
@@ -281,10 +288,10 @@ To verify Python syntax across all modules:
 python -m py_compile agent.py tools.py memory.py database.py web_server.py app.py main.py test_agent.py
 ```
 
-To verify your local Firebase Admin & Cloud Firestore setup (requires local service account key):
+To verify your local Firebase Admin & Cloud Firestore connectivity safely without modifying stored records (requires local service account key):
 
 ```powershell
-python database.py
+python -c "import database; database.test_firestore_connection()"
 ```
 
 ---
@@ -306,7 +313,8 @@ python database.py
 ## Future Enhancements
 
 - **LLM Provider Pluggability:** Connect optional LLM backends (OpenAI / Gemini / GitHub Models) behind a clean planner interface while keeping deterministic tool validation as guardrails.
-- **Persistent User Settings & Budget Plans in Firestore:** Sync per-category budget allocations, user preferences, and notification feeds to Firestore alongside expenses.
+- **Interactive Category Budget Allocation Editor UI:** Add frontend category limit editing controls wired to the existing `/api/budget-plan` and `/api/budget-plan/set` endpoints.
+- **CSV / PDF Report Export:** Add client-side CSV and formatted report download triggers in Reports.
 - **Recurring Bills & Scheduled Alerts:** Support automated recurring transactions (rent, subscriptions) and proactive bill reminders.
 - **Receipt OCR Parsing:** Extract item names, dates, and totals from uploaded receipt images into `add_expense`.
 - **Automated CI Workflow:** Add GitHub Actions to run `unittest` and `py_compile` checks on every push and pull request.

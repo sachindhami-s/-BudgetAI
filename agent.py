@@ -336,6 +336,29 @@ class PersonalBudgetAgent:
             "- **For technical topics:** Ask about data structures (e.g. *'What is a linked list?'*, *'Write C++ code to reverse a linked list'*), programming in Python/C++, or algorithm design."
         )
 
+    def _is_conversation_recall_query(self, user_query: str, intent: Dict[str, Any]) -> bool:
+        """Detects explicit requests for prior conversation history without intercepting financial actions."""
+        if (
+            intent.get("add_items")
+            or intent.get("affordability_check")
+            or intent.get("summary_request")
+            or intent.get("category_filter")
+            or intent.get("savings_goal") is not None
+            or intent.get("budget_stated") is not None
+        ):
+            return False
+
+        q = user_query.strip().lower()
+        recall_patterns = [
+            r'\bwhat\s+did\s+i\s+(?:ask|say)\b',
+            r'\bwhat\s+(?:was|were)\s+(?:our|my)\s+(?:previous|last|earlier|recent)\s+(?:discussion|conversation|question|query|chat)\b',
+            r'\b(?:show|give|get|recall)\s+(?:me\s+)?(?:my\s+|our\s+)?(?:recent\s+|previous\s+)?(?:conversation|chat|turn)\s+history\b',
+            r'\b(?:conversation|chat)\s+history\b',
+            r'\bearlier\s+(?:turns?|questions?|discussion)\b',
+            r'\bprevious\s+(?:questions?|queries|discussion|conversation)\b',
+        ]
+        return any(re.search(p, q) for p in recall_patterns)
+
     def run(self, user_query: str) -> Dict[str, Any]:
         """
         Executes the Plan-Act Loop on the user query.
@@ -350,6 +373,37 @@ class PersonalBudgetAgent:
 
         # Parse intents to formulate the multi-step plan
         intent = self._parse_query_intent(user_query)
+
+        # Persistent conversation history recall
+        if self._is_conversation_recall_query(user_query, intent):
+            thought = "Step 1 Reasoning: Recalling recent conversation history from agent memory."
+            collected_thoughts.append(thought)
+            if self.memory.turns:
+                history_text = self.memory.get_conversation_history()
+                recall_response = f"Here is your recent conversation history:\n\n{history_text}"
+            else:
+                recall_response = "No previous conversation history recorded yet."
+            traces.append(StepTrace(
+                step_number=1,
+                thought=thought,
+                action=None,
+                action_input=None,
+                observation="Retrieved recent conversation turns from AgentMemory.",
+                is_final=True,
+                final_answer=recall_response
+            ))
+            self.memory.add_turn(
+                user_query=user_query,
+                thoughts=collected_thoughts,
+                actions=collected_actions,
+                observations=collected_observations,
+                final_response=recall_response
+            )
+            return {
+                "response": recall_response,
+                "steps_taken": len(traces),
+                "trace": traces
+            }
 
         # General non-financial chat fallback
         general_response = self._get_general_chat_response(user_query, intent)

@@ -11,6 +11,7 @@ Implements the autonomous agent loop and execution trace model:
 - **`StepTrace` (`@dataclass`):** Captures every reasoning step (`step_number`, `thought`, `action`, `action_input`, `observation`, `is_final`, `final_answer`).
 - **`PersonalBudgetAgent`:**
   - `_parse_query_intent(query)`: Uses regular expressions (`re`) to extract expense clauses, multi-item purchases, currency formats (`$`, `₹`, `Rs`, `INR`, `rupees`, `dollars`, `EUR`), monthly budgets, savings goals, category filters, and affordability questions.
+  - `_is_conversation_recall_query(user_query, intent)`: Detects prompts requesting recent conversation history and responds using `memory.get_conversation_history()`.
   - `_get_general_chat_response(user_query, intent)`: Handles conversational/technical fallback queries only when no financial intent or keyword is detected.
   - `run(user_query)`: Resolves active budget/savings state (prioritizing the current query, then live `BudgetTools`, then `AgentMemory`), queues sequential tool calls, executes them via `tools.execute_tool()`, performs discretionary-fund arithmetic (`remaining_balance - savings_goal >= target_cost`) for affordability queries, and saves the completed turn to `AgentMemory`.
   - `print_trace(trace_result)`: Formats multi-step ReAct traces for terminal output.
@@ -28,8 +29,8 @@ Implements `BudgetTools`, encapsulating all ledger mutations and budget calculat
 Provides persistent multi-turn context across user interactions:
 - **`Turn` (`@dataclass`):** Stores `turn_id`, `user_query`, `thoughts`, `actions`, `observations`, and `final_response`.
 - **`AgentMemory`:**
-  - `add_turn(...)`: Appends completed execution turns to the conversational buffer.
-  - `remember(key, value)` / `recall(key, default)`: Reads and writes persistent financial state (`monthly_budget`, `savings_goal`, `user_preferences`).
+  - `add_turn(...)`: Appends completed execution turns with monotonically increasing `turn_id` values preserved across the 50-turn persistence window.
+  - `remember(key, value)` / `recall(key, default)`: Reads and writes persistent semantic context (`monthly_budget`, `savings_goal`, `user_preferences`, and custom remembered keys).
   - `get_conversation_history(last_n=5)`: Formats recent turns for planner context inspection.
   - `get_context_snapshot()`: Returns a JSON-serializable summary of turns and context variables for API responses and frontend dashboards.
 
@@ -38,25 +39,28 @@ Provides persistent multi-turn context across user interactions:
 ## Web Server, Cloud Persistence & Authentication
 
 ### 4. `web_server.py` — Backend HTTP Server & REST API
-Lightweight pure-Python HTTP server built with `http.server` (`HTTPServer`, `BaseHTTPRequestHandler`) and `urllib.parse`, listening on port `8080` by default:
-- Serves `index.html`, `firebase-auth.js`, and static assets.
-- Instantiates shared `BudgetTools`, `AgentMemory`, and `PersonalBudgetAgent` instances and pre-loads sample demo ledger data (`initialize_sample_data()`).
-- **GET endpoints:** `/api/state`, `/api/budget-plan`, `/api/profile`, `/api/notifications`, `/api/preferences`, `/api/auth/status`, `/api/auth/me`.
-- **POST endpoints:** `/api/chat` (runs `agent_instance.run()` and returns serialized `StepTrace` data), `/api/expense/add`, `/api/expense/delete`, `/api/budget/set`, `/api/savings/set`, `/api/budget-plan/set`, `/api/profile/set`, `/api/notifications/clear`, `/api/preferences`, `/api/auth/login`, `/api/auth/logout`, `/api/reset`.
-- **`get_authenticated_user(handler)`:** Extracts `Authorization: Bearer <ID_TOKEN>` headers and verifies Firebase ID tokens via `firebase_admin.auth.verify_id_token`, routing authenticated expense operations to Cloud Firestore through `database.py`.
+Pure-Python HTTP server built with `http.server` (`ThreadingHTTPServer`, `BaseHTTPRequestHandler`) and `urllib.parse`, listening on port `8080` by default:
+- Serves only explicitly allowlisted public frontend files (`/`, `/index.html`, `/firebase-auth.js`), blocking direct HTTP access to Python source files, JSON keys, archives, dotfiles, and `firebase/`.
+- Eliminates shared global financial state by constructing request-scoped `BudgetTools`, `AgentMemory`, and `PersonalBudgetAgent` instances per verified user (`_build_user_context()`). Keeps `initialize_sample_data()` strictly as an isolated helper for standalone demo/testing use rather than real user accounts.
+- **`get_authenticated_user(handler)` & `_require_authenticated_user()`:** Extract `Authorization: Bearer <ID_TOKEN>` headers and verify Firebase ID tokens via `firebase_admin.auth.verify_id_token`, rejecting missing or invalid tokens with HTTP `401` and binding all operations strictly to the verified `uid`.
+- **`_serialize_memory()` & `_save_preserved_user_state()`:** Persist `AgentMemory` turns (latest 50) and full `context` while updating budgets, savings goals, or preferences without overwriting existing turns or unrelated Firestore fields.
+- **Public Auth Lifecycle Routes:** `/api/auth/status`, `/api/auth/logout`, `/api/auth/login` (local demo fallback disabled, returns HTTP `403`).
+- **Protected GET Endpoints:** `/api/auth/me`, `/api/state`, `/api/budget-plan`, `/api/profile`, `/api/notifications`, `/api/preferences`.
+- **Protected POST Endpoints:** `/api/chat` (runs request-scoped `agent.run()` and returns serialized `StepTrace` data), `/api/expense/add`, `/api/expense/delete`, `/api/budget/set`, `/api/savings/set`, `/api/budget-plan/set`, `/api/profile/set`, `/api/notifications/clear`, `/api/preferences`, `/api/reset` (resets only the authenticated user's data).
 
 ### 5. `database.py` — Cloud Firestore Persistence Layer
-Initializes `firebase_admin` using the local service account key (`firebase/serviceAccountKey_NEW.json`, excluded from Git) and provides user-scoped CRUD helpers under `users/{firebase_uid}/expenses/{expense_id}`:
-- `get_firestore_client()` / `_initialize_firebase()`
-- `save_expense(uid, expense)`
-- `get_expenses(uid)`
-- `delete_expense(uid, expense_id)`
-- Built-in CLI verification helpers (`test_firestore_connection()`, `test_firestore_expense_crud()`).
+Initializes `firebase_admin` using the local service-account JSON key (`firebase/serviceAccountKey_NEW.json`, kept locally outside version control and excluded via `.gitignore`) and enforces user UID validation (`_validate_uid()`) before reading or writing Cloud Firestore:
+- **Document & Subcollection Hierarchy:** Stores user profile, preferences, budget limits (`monthly_budget`, `savings_goal`, `budget_plan`), `notifications` (latest 50), and agent `memory` (`turns` and `context`) at `users/{firebase_uid}`, and per-user expenses under `users/{firebase_uid}/expenses/{expense_id}`.
+- `get_firestore_client()` / `_initialize_firebase()` (raises `FileNotFoundError` cleanly if the service account key is missing).
+- `default_user_state(email)` / `get_user_state(uid, email)` / `save_user_state(uid, updates)`.
+- `save_expense(uid, expense)` / `get_expenses(uid)` / `delete_expense(uid, expense_id)`.
+- `reset_user_data(uid, email)` (deletes only the specified user's expenses subcollection and resets `users/{firebase_uid}` to clean defaults).
+- Built-in read-only connection check (`test_firestore_connection()`) and standalone CRUD test (`test_firestore_expense_crud()`).
 
 ### 6. `index.html` — Single-Page Dashboard Frontend
 Self-contained responsive web UI (HTML5, CSS3, Vanilla JS) communicating with `web_server.py` and `firebase-auth.js`:
-- **Authentication Gate:** Sign In, Create Account, Forgot Password, Password Reset action handling, Google Sign-In button, and Dark/Light theme toggle.
-- **Nine Navigation Views:** `view-overview`, `view-expenses`, `view-analytics` (SVG donut chart & category/payment-mode breakdowns), `view-budget-plan`, `view-savings-goals`, `view-voice-assistant` (Web Speech API `SpeechRecognition` + `speechSynthesis`), `view-chat` (interactive AI chat with expandable ReAct step traces), `view-reports` (financial audit & CSV export), and `view-settings` (profile, currency/date preferences, password update, and session controls).
+- **Authentication Gate:** Sign In, Create Account, Forgot Password, Password Reset action handling, Google Sign-In button, and Dark/Light theme toggle; waits for verified Firebase session initialization before loading workspace data (`authorizedFetch()`) and clears user state upon sign-out or account switch.
+- **Nine Navigation Views:** `view-overview`, `view-expenses`, `view-analytics` (SVG donut & trend charts plus category/payment-mode breakdowns), `view-budget-plan`, `view-savings-goals`, `view-voice-assistant` (Web Speech API `SpeechRecognition` + `speechSynthesis`), `view-chat` (interactive AI chat with expandable ReAct step traces), `view-reports` (financial audit KPIs & transaction report table), and `view-settings` (profile, currency/date preferences, password update, and session controls).
 
 ### 7. `firebase-auth.js` — Firebase Web Authentication Module
 ES module integrating **Firebase Web SDK v10.12.2** (`firebase-app.js` and `firebase-auth.js`):

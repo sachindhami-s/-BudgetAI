@@ -2900,6 +2900,15 @@
     <!-- OVERVIEW PAGE VIEW -->
     <div id="view-overview" class="page-view">
 
+      <!-- Phase 16C: State Load Error Banner (Visible only on API/auth state fetch failure) -->
+      <div id="state-error-banner" style="display:none; align-items:center; justify-content:space-between; gap:12px; padding:10px 14px; background:rgba(239,68,68,0.14); border:1px solid rgba(239,68,68,0.38); border-radius:10px; color:#FCA5A5; font-size:0.80rem;">
+        <div style="display:flex; align-items:center; gap:8px;">
+          <span>⚠️</span>
+          <span id="state-error-msg">Unable to load your saved financial data.</span>
+        </div>
+        <button type="button" class="btn" onclick="fetchState()" style="padding:5px 12px; font-size:0.75rem; flex-shrink:0;">🔄 Retry</button>
+      </div>
+
       <!-- 2. Compact Top KPI Bar (Fixed 58px) -->
       <div class="kpi-bar">
         <div class="kpi-items-wrapper">
@@ -2909,7 +2918,7 @@
             <span class="kpi-chip-icon">💳</span>
             <div class="kpi-chip-data">
               <span class="kpi-chip-label">Monthly Budget</span>
-              <span class="kpi-chip-val" id="kpi-budget">$0.00</span>
+              <span class="kpi-chip-val" id="kpi-budget">--</span>
             </div>
           </div>
 
@@ -2918,7 +2927,7 @@
             <span class="kpi-chip-icon">💸</span>
             <div class="kpi-chip-data">
               <span class="kpi-chip-label">Total Spent</span>
-              <span class="kpi-chip-val" id="kpi-spent" style="color: #F87171;">$0.00</span>
+              <span class="kpi-chip-val" id="kpi-spent" style="color: #F87171;">--</span>
             </div>
           </div>
 
@@ -2927,7 +2936,7 @@
             <span class="kpi-chip-icon">🎯</span>
             <div class="kpi-chip-data">
               <span class="kpi-chip-label">Savings Target</span>
-              <span class="kpi-chip-val" id="kpi-savings" style="color: var(--accent);">$0.00</span>
+              <span class="kpi-chip-val" id="kpi-savings" style="color: var(--accent);">--</span>
             </div>
           </div>
 
@@ -2936,14 +2945,14 @@
             <span class="kpi-chip-icon">🛡️</span>
             <div class="kpi-chip-data">
               <span class="kpi-chip-label">Discretionary Safe</span>
-              <span class="kpi-chip-val" id="kpi-discretionary" style="color: var(--success);">$0.00</span>
+              <span class="kpi-chip-val" id="kpi-discretionary" style="color: var(--success);">--</span>
             </div>
           </div>
 
         </div>
 
         <!-- Live Status Chip -->
-        <div class="status-chip" id="status-chip">HEALTHY: Within Limits</div>
+        <div class="status-chip" id="status-chip">⏳ Syncing state...</div>
       </div>
 
       <!-- 3. Main Workspace Grid (Takes 100% of remaining space) -->
@@ -3037,7 +3046,7 @@
                   </thead>
                   <tbody id="ledger-tbody">
                     <tr>
-                      <td colspan="4" style="text-align:center; color:var(--text-dim); padding:16px;">Ledger is empty.
+                      <td colspan="4" style="text-align:center; color:var(--text-dim); padding:16px;">Loading transactions...
                       </td>
                     </tr>
                   </tbody>
@@ -4466,7 +4475,7 @@
 
           <div style="display: flex; flex-direction: column; gap: 10px; margin-top: 6px;">
             <div style="font-size: 0.80rem; color: var(--text-muted); line-height: 1.5;">
-              Save your UI display preferences locally or reset the live financial session back to baseline defaults.
+              Save your display and AI preferences or reset your financial session back to clean defaults.
             </div>
 
             <div style="display: flex; gap: 10px; flex-wrap: wrap; margin-top: 4px;">
@@ -4487,8 +4496,8 @@
 
             <div class="insight-box" style="margin-top: 2px;">
               <div style="font-weight: 600; color: #A5B4FC;">Session Notice</div>
-              <div style="font-size: 0.74rem; color: var(--text-muted);">"Reset Session" clears ledger expenses and
-                conversational memory while restoring baseline sample budget values.</div>
+              <div style="font-size: 0.74rem; color: var(--text-muted);">"Reset Session" clears your ledger expenses,
+                budgets, savings goal, and conversational memory back to clean defaults.</div>
             </div>
           </div>
         </div>
@@ -4684,8 +4693,8 @@
       document.getElementById('tab-memory').style.display = tabName === 'memory' ? 'flex' : 'none';
     }
 
-    // Centralized Application Preferences State (Phase 9B)
-    let appPreferences = {
+    // Centralized Application Preferences State (Phase 9B & 15F-1)
+    const DEFAULT_APP_PREFERENCES = {
       currency: 'INR',
       date_format: 'DD/MM/YYYY',
       theme: 'Dark',
@@ -4698,24 +4707,30 @@
       expense_alerts: true,
       ai_notifications: true
     };
+    let appPreferences = Object.assign({}, DEFAULT_APP_PREFERENCES);
 
     // Global Theme Management (Phase 9D)
-    function applyTheme(theme) {
+    function applyTheme(theme, persist = true) {
       const mode = (theme === 'light') ? 'light' : 'dark';
       document.documentElement.setAttribute('data-theme', mode);
       if (document.body) {
         document.body.setAttribute('data-theme', mode);
       }
 
-      try {
-        localStorage.setItem('pba_theme', mode);
-      } catch (e) { }
-
       if (typeof appPreferences !== 'undefined' && appPreferences) {
         appPreferences.theme = (mode === 'light' ? 'Light' : 'Dark');
+      }
+
+      if (persist) {
         try {
-          localStorage.setItem('pba_user_preferences', JSON.stringify(appPreferences));
+          localStorage.setItem('pba_theme', mode);
         } catch (e) { }
+
+        if (typeof appPreferences !== 'undefined' && appPreferences) {
+          try {
+            localStorage.setItem('pba_user_preferences', JSON.stringify(appPreferences));
+          } catch (e) { }
+        }
       }
 
       // Update header toggle button
@@ -4756,9 +4771,11 @@
     function initTheme() {
       let saved = 'dark';
       try {
-        saved = localStorage.getItem('pba_theme') || 'dark';
+        if (localStorage.getItem('pba_active_uid')) {
+          saved = localStorage.getItem('pba_theme') || 'dark';
+        }
       } catch (e) { }
-      applyTheme(saved === 'light' ? 'light' : 'dark');
+      applyTheme(saved === 'light' ? 'light' : 'dark', false);
     }
 
     // Execute theme initialization immediately
@@ -4804,12 +4821,21 @@
             </div>
           `;
         } else {
+          const iconByType = {
+            expense: '💸',
+            alert: '🚨',
+            savings: '🎯',
+            goal: '🎯',
+            report: '📊',
+            system: 'ℹ️'
+          };
           let html = '';
           notificationHistory.forEach(n => {
-            const timeStr = formatRelativeTime(n.timestamp);
+            const timeStr = n.timestamp ? formatRelativeTime(n.timestamp) : escapeHtml(n.time || 'Just now');
+            const notifIcon = n.icon || iconByType[n.type] || '🔔';
             html += `
               <div class="notif-card-item ${n.read ? 'read' : 'unread'}">
-                <div class="notif-item-icon">${n.icon || '🔔'}</div>
+                <div class="notif-item-icon">${notifIcon}</div>
                 <div class="notif-item-body">
                   <div class="notif-item-title-row">
                     <span class="notif-item-title">${escapeHtml(n.title)}</span>
@@ -4826,6 +4852,83 @@
       }
     }
 
+    function getNotificationKey(n) {
+      if (!n || typeof n !== 'object') return '';
+      const idPart = (n.id !== undefined && n.id !== null) ? String(n.id) : '';
+      const titlePart = String(n.title || '').trim();
+      const msgPart = String(n.message || '').trim();
+      return `${idPart}|${titlePart}|${msgPart}`;
+    }
+
+    function getClearedNotifStorageKey(uid) {
+      return uid ? `pba_cleared_notifs_${uid}` : null;
+    }
+
+    function loadClearedNotifKeys(uid) {
+      const storageKey = getClearedNotifStorageKey(uid);
+      if (!storageKey) return new Set();
+      try {
+        const raw = localStorage.getItem(storageKey);
+        if (!raw) return new Set();
+        const parsed = JSON.parse(raw);
+        return Array.isArray(parsed) ? new Set(parsed.map(String)) : new Set();
+      } catch (e) {
+        return new Set();
+      }
+    }
+
+    function saveClearedNotifKeys(uid, keysSet) {
+      const storageKey = getClearedNotifStorageKey(uid);
+      if (!storageKey) return;
+      try {
+        const limited = Array.from(keysSet).slice(-200);
+        localStorage.setItem(storageKey, JSON.stringify(limited));
+      } catch (e) { }
+    }
+
+    async function fetchNotifications() {
+      const reqUid = authenticatedUser ? authenticatedUser.uid : null;
+      try {
+        const res = await authorizedFetch('/api/notifications');
+        if (!res.ok) return false;
+        const data = await res.json();
+        if (reqUid && authenticatedUser && authenticatedUser.uid !== reqUid) {
+          return false;
+        }
+        if (data && data.status === 'success' && Array.isArray(data.notifications)) {
+          const clearedKeys = loadClearedNotifKeys(reqUid);
+          const visibleServerNotifs = [];
+          const seenKeys = new Set();
+
+          notificationHistory.forEach(n => {
+            if (n && !n._fromServer) {
+              const localKey = getNotificationKey(n);
+              if (localKey && !seenKeys.has(localKey)) {
+                seenKeys.add(localKey);
+                visibleServerNotifs.push(n);
+              }
+            }
+          });
+
+          data.notifications.forEach(n => {
+            if (!n || typeof n !== 'object') return;
+            const key = getNotificationKey(n);
+            if (!key || seenKeys.has(key)) return;
+            if (clearedKeys.has(key) && n.read === true) return;
+            seenKeys.add(key);
+            visibleServerNotifs.push(Object.assign({}, n, { _fromServer: true }));
+          });
+
+          notificationHistory = visibleServerNotifs;
+          updateNotificationCenterUI();
+          return true;
+        }
+      } catch (err) {
+        console.warn('Could not load notifications from backend:', err);
+      }
+      return false;
+    }
+
     function toggleNotificationCenter(event) {
       if (event) {
         event.stopPropagation();
@@ -4840,7 +4943,7 @@
       }
     }
 
-    function openNotificationCenter() {
+    async function openNotificationCenter() {
       const panel = document.getElementById('notif-panel');
       if (!panel) return;
 
@@ -4851,12 +4954,25 @@
       panel.style.display = 'flex';
       isNotificationCenterOpen = true;
 
-      // Mark all notifications as read upon opening
+      // Mark all notifications as read upon opening and persist read state on backend
+      const hasUnread = notificationHistory.some(n => !n.read);
       notificationHistory.forEach(n => {
         n.read = true;
       });
 
       updateNotificationCenterUI();
+
+      if (hasUnread && authenticatedUser) {
+        try {
+          await authorizedFetch('/api/notifications/clear', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({})
+          });
+        } catch (err) {
+          console.warn('Could not mark notifications as read on backend:', err);
+        }
+      }
     }
 
     function closeNotificationCenter() {
@@ -4913,24 +5029,18 @@
       const locEl = document.getElementById('topbar-dropdown-location');
       const avatarEl = document.getElementById('topbar-dropdown-avatar');
 
-      const prof = (typeof userProfile !== 'undefined' && userProfile) ? userProfile : {
-        name: 'Sachin',
-        role: 'Student',
-        email: 'sachin@example.com',
-        phone: '+91 98765-43210',
-        location: 'New Delhi, India'
-      };
+      const prof = (typeof userProfile !== 'undefined' && userProfile) ? userProfile : createDefaultUserProfile();
 
-      const name = prof.name || 'Sachin';
-      const role = prof.role || 'Student';
-      const email = prof.email || 'sachin@example.com';
-      const phone = prof.phone || '+91 98765-43210';
-      const loc = prof.location || 'New Delhi, India';
-      const initial = (name.trim().length > 0) ? name.trim().charAt(0).toUpperCase() : 'S';
+      const email = prof.email || '';
+      const name = (prof.name && prof.name.trim()) ? prof.name.trim() : (email ? email.split('@')[0] : 'User');
+      const role = (prof.role && prof.role.trim()) ? prof.role.trim() : 'Personal';
+      const phone = (prof.phone && prof.phone.trim()) ? prof.phone.trim() : 'Not set';
+      const loc = (prof.location && prof.location.trim()) ? prof.location.trim() : 'Not set';
+      const initial = (name.trim().length > 0) ? name.trim().charAt(0).toUpperCase() : 'U';
 
       if (nameEl) nameEl.innerText = name;
       if (roleEl) roleEl.innerText = role;
-      if (emailEl) emailEl.innerText = email;
+      if (emailEl) emailEl.innerText = email || 'Not set';
       if (phoneEl) phoneEl.innerText = phone;
       if (locEl) locEl.innerText = loc;
       if (avatarEl) avatarEl.innerText = initial;
@@ -4939,6 +5049,103 @@
     function goToProfileSettings() {
       closeProfileDropdown();
       navigateTo('settings');
+    }
+
+    function clearUserSessionUIState(clearAuthStorage = true) {
+      // 1. Reset user profile & close any open edit form
+      userProfile = createDefaultUserProfile();
+      if (typeof cancelProfileEdit === 'function') cancelProfileEdit();
+      if (typeof renderProfileView === 'function') renderProfileView();
+
+      // 2. Reset preferences, theme, and per-session localStorage keys
+      appPreferences = Object.assign({}, DEFAULT_APP_PREFERENCES);
+      if (clearAuthStorage) {
+        try {
+          localStorage.removeItem('pba_user_preferences');
+          localStorage.removeItem('pba_theme');
+          localStorage.removeItem('pba_active_uid');
+        } catch (e) { }
+      }
+      applyTheme(DEFAULT_APP_PREFERENCES.theme.toLowerCase(), false);
+      if (typeof applyPreferencesToUI === 'function') applyPreferencesToUI();
+
+      // 3. Reset notifications & budget/savings alert state
+      lastBudgetAlertThreshold = 'none';
+      lastSavingsGoalThreatened = false;
+      notificationHistory = [];
+      try {
+        const clearKey = getClearedNotifStorageKey(authenticatedUser ? authenticatedUser.uid : null);
+        if (clearKey) localStorage.removeItem(clearKey);
+      } catch (e) { }
+      updateNotificationCenterUI();
+      closeNotificationCenter();
+      const toastContainer = document.getElementById('toast-container');
+      if (toastContainer) toastContainer.innerHTML = '';
+
+      // 4. Clear form input values so previous user numbers never carry over
+      ['plan-input-budget', 'savings-input-amount', 'exp-form-item', 'exp-form-amount', 'chat-input', 'ai-chat-input'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+      });
+
+      // 5. Reset Overview & AI chat transcripts + ReAct turn history
+      const chatMessages = document.getElementById('chat-messages');
+      if (chatMessages) {
+        chatMessages.innerHTML = `
+          <div class="msg msg-agent">
+            <div class="msg-content">
+              👋 Hello! I am your <strong>Personal Budget Assistant Agent</strong>.
+              I track budgets, record categorized expenses, protect your savings target, and execute arithmetic
+              affordability reasoning.
+
+              Try clicking a quick prompt pill below or enter your budget!
+            </div>
+          </div>
+        `;
+      }
+      if (typeof clearDedicatedChat === 'function') clearDedicatedChat();
+      const chatReactStatus = document.getElementById('chat-react-status');
+      if (chatReactStatus) chatReactStatus.innerText = 'Idle';
+
+      // 6. Reset Voice Assistant transcript & response
+      if (typeof clearVoiceConversation === 'function') clearVoiceConversation();
+
+      // 7. Reset ReAct memory inspector & dashboard placeholders
+      const turnCounter = document.getElementById('turn-counter');
+      if (turnCounter) turnCounter.innerText = 'Turns: 0';
+      const memoryVars = document.getElementById('memory-vars');
+      if (memoryVars) {
+        memoryVars.innerHTML = `
+          <div>• Stored Monthly Budget: <strong>None</strong></div>
+          <div>• Stored Savings Goal: <strong>--</strong></div>
+          <div>• Total Conversational Turns: <strong>0</strong></div>
+        `;
+      }
+      const turnHist = document.getElementById('turn-history-list');
+      if (turnHist) turnHist.innerText = 'No turns recorded in session memory yet.';
+
+      ['kpi-budget', 'kpi-spent', 'kpi-savings', 'kpi-discretionary'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.innerText = '--';
+      });
+      const statusChip = document.getElementById('status-chip');
+      if (statusChip) {
+        statusChip.className = 'status-chip';
+        statusChip.innerText = '⏳ Syncing state...';
+      }
+      const catCount = document.getElementById('cat-count');
+      if (catCount) catCount.innerText = '0 Categories';
+      const catBars = document.getElementById('cat-bars');
+      if (catBars) {
+        catBars.innerHTML = '<div style="font-size:0.75rem; color:var(--text-dim); text-align:center; padding:6px;">No expenses logged yet.</div>';
+      }
+      const ledgerCount = document.getElementById('ledger-count');
+      if (ledgerCount) ledgerCount.innerText = '0 entries';
+      const ledgerTbody = document.getElementById('ledger-tbody');
+      if (ledgerTbody) {
+        ledgerTbody.innerHTML = '<tr><td colspan="4" style="text-align:center; color:var(--text-dim); padding:16px;">Loading transactions...</td></tr>';
+      }
+      if (typeof clearStateLoadError === 'function') clearStateLoadError();
     }
 
     async function handleSignOutClick() {
@@ -4966,10 +5173,15 @@
         console.warn('Logout network error:', err);
       }
 
-      // Clear only authentication-related frontend state
+      // Clear previous user's session state, preferences, notifications, chats, and inputs
+      activeDashboardInitUid = null;
+      loadedDashboardUid = null;
+      activeDashboardInitPromise = null;
+      lastActiveUid = null;
       isAuthenticated = false;
       authenticatedUser = null;
       window.currentAppState = null;
+      clearUserSessionUIState(true);
 
       // Hide dashboard, show Sign In screen
       setAuthenticatedUI(false);
@@ -5153,72 +5365,153 @@
     }
     window.testBackendAuthMeBridge = testBackendAuthMeBridge;
 
+    let activeDashboardInitUid = null;
+    let loadedDashboardUid = null;
+    let activeDashboardInitPromise = null;
+    let lastActiveUid = null;
+
     /**
-     * Handles Firebase auth state updates (Requirement 10 & 11, Phase 14D Auth Gate)
-     * Preserves Sachin/Student as default profile values unless Firebase provides custom details.
+     * Handles Firebase auth state updates (Requirement 10 & 11, Phase 14D, 16C & 15F-1 Auth Gate)
+     * Isolates per-UID frontend state on sign-out and account switching, waits for a valid ID token
+     * before fetching data, and avoids resetting state when the same UID's token refreshes.
      */
-    window.handleFirebaseUserState = function(user) {
+    window.handleFirebaseUserState = async function(user) {
       authStateResolved = true;
       if (pendingResetCode) {
         return; // Retain resetPassword screen if user arrived via reset link
       }
-      if (user) {
-        isAuthenticated = true;
-        const email = user.email || (userProfile && userProfile.email) || 'sachin@example.com';
-        // Preserve default Sachin/Student profile unless user has displayName
-        const name = user.displayName || (userProfile && userProfile.name) || 'Sachin';
-        const role = (userProfile && userProfile.role) || 'Student';
-        const phone = user.phoneNumber || (userProfile && userProfile.phone) || '+91 98765-43210';
-        const location = (userProfile && userProfile.location) || 'New Delhi, India';
-
-        authenticatedUser = {
-          name: name,
-          role: role,
-          email: email,
-          phone: phone,
-          location: location,
-          uid: user.uid
-        };
-
-        applyAuthenticatedUser(authenticatedUser);
-        setAuthenticatedUI(true);
-        navigateTo('overview');
-        closeProfileDropdown();
-        closeNotificationCenter();
-
-        fetchProfile();
-        loadSettingsPreferences();
-        fetchState();
-        // Phase 15C: Perform safe backend token bridge test
-        testBackendAuthMeBridge();
-      } else {
-        // No authenticated user -> enforce logged-out state
+      if (!user) {
+        // No authenticated user -> clear previous user's state & enforce logged-out UI
+        activeDashboardInitUid = null;
+        loadedDashboardUid = null;
+        activeDashboardInitPromise = null;
+        lastActiveUid = null;
         isAuthenticated = false;
         authenticatedUser = null;
         window.currentAppState = null;
+        clearUserSessionUIState(true);
         setAuthenticatedUI(false);
+        return;
       }
+
+      // Preserve existing state when same user token refreshes or duplicate callback arrives
+      if (loadedDashboardUid === user.uid && window.currentAppState) {
+        isAuthenticated = true;
+        lastActiveUid = user.uid;
+        setAuthenticatedUI(true);
+        return;
+      }
+      if (activeDashboardInitUid === user.uid && activeDashboardInitPromise) {
+        return activeDashboardInitPromise;
+      }
+
+      let storedUid = null;
+      try {
+        storedUid = localStorage.getItem('pba_active_uid');
+      } catch (e) { }
+      const previousUid = lastActiveUid || storedUid;
+      const isAccountSwitch = Boolean(previousUid && previousUid !== user.uid);
+
+      activeDashboardInitUid = user.uid;
+      const runInit = async () => {
+        try {
+          setAuthLoadingUI('Loading your BudgetAI workspace...');
+
+          const authApi = (window.FirebaseAuth && typeof window.FirebaseAuth.getCurrentUserToken === 'function')
+            ? window.FirebaseAuth
+            : await waitForFirebaseAuth(2500);
+
+          let idToken = null;
+          if (authApi && typeof authApi.getCurrentUserToken === 'function') {
+            idToken = await authApi.getCurrentUserToken(false, user);
+            if (!idToken) {
+              idToken = await authApi.getCurrentUserToken(true, user);
+            }
+          } else if (typeof user.getIdToken === 'function') {
+            idToken = await user.getIdToken(false);
+          }
+
+          if (!idToken) {
+            throw new Error('Could not obtain a valid Firebase ID token.');
+          }
+
+          if (isAccountSwitch) {
+            loadedDashboardUid = null;
+            window.currentAppState = null;
+            clearUserSessionUIState(true);
+          }
+
+          lastActiveUid = user.uid;
+          try {
+            localStorage.setItem('pba_active_uid', user.uid);
+          } catch (e) { }
+
+          isAuthenticated = true;
+          authenticatedUser = {
+            name: user.displayName || '',
+            email: user.email || '',
+            phone: user.phoneNumber || '',
+            uid: user.uid
+          };
+
+          applyAuthenticatedUser(authenticatedUser);
+
+          const initResults = await Promise.all([
+            fetchProfile(),
+            loadSettingsPreferences(user.uid),
+            fetchState(),
+            fetchNotifications()
+          ]);
+          const stateLoaded = Boolean(initResults[2]);
+
+          setAuthenticatedUI(true);
+          navigateTo('overview');
+          closeProfileDropdown();
+          closeNotificationCenter();
+
+          if (stateLoaded) {
+            loadedDashboardUid = user.uid;
+            // Phase 15C: Perform safe backend token bridge test once after verified auth
+            testBackendAuthMeBridge();
+          } else {
+            loadedDashboardUid = null;
+          }
+        } catch (err) {
+          console.error('[Phase 16C Auth Init] Failed to initialize authenticated workspace:', err);
+          loadedDashboardUid = null;
+          lastActiveUid = null;
+          isAuthenticated = false;
+          authenticatedUser = null;
+          window.currentAppState = null;
+          setAuthenticatedUI(false);
+          const errEl = document.getElementById('auth-error-msg');
+          if (errEl) {
+            errEl.innerText = 'Session verification failed. Please sign in again.';
+            errEl.style.display = 'flex';
+          }
+        } finally {
+          if (activeDashboardInitPromise === runPromise) {
+            activeDashboardInitUid = null;
+            activeDashboardInitPromise = null;
+          }
+        }
+      };
+
+      const runPromise = runInit();
+      activeDashboardInitPromise = runPromise;
+      return runPromise;
     };
 
-    // Phase 14A: Subscribe to Firebase auth-state listener when ready
-    window.addEventListener('firebase-auth-ready', (e) => {
-      const api = (e && e.detail) || window.FirebaseAuth;
-      if (api && typeof api.isInitialized === 'function' && api.isInitialized()) {
-        const subscribe = api.subscribeToAuthChanges || api.onAuthChange;
-        if (typeof subscribe === 'function') {
-          subscribe(window.handleFirebaseUserState);
-        }
-      }
-    });
-
-    function setAuthLoadingUI() {
+    function setAuthLoadingUI(loadingMessage = 'Checking your BudgetAI account...') {
       const authScreen = document.getElementById('auth-screen');
       const authLoading = document.getElementById('auth-loading-state');
+      const authLoadingText = document.getElementById('auth-loading-text');
       const authCard = document.getElementById('auth-card') || document.querySelector('.auth-card');
       const sidebar = document.getElementById('app-sidebar') || document.querySelector('.sidebar');
       const mainWrapper = document.getElementById('main-content-wrapper') || document.querySelector('.main-content-wrapper');
       const topbarUser = document.getElementById('topbar-user-btn');
 
+      if (authLoadingText && loadingMessage) authLoadingText.innerText = loadingMessage;
       if (authScreen) authScreen.style.display = 'flex';
       if (authLoading) authLoading.style.display = 'flex';
       if (authCard) authCard.style.display = 'none';
@@ -5228,33 +5521,36 @@
     }
 
     async function checkAuthStatus() {
-      // If Firebase already determined auth state prior to this call
+      // Single auth-state subscription lives in firebase-auth.js; skip if already resolved or initializing
+      if (authStateResolved || activeDashboardInitPromise) return;
+
+      // If Firebase already determined auth state prior to onload
       if (typeof window.__firebaseAuthChecked !== 'undefined' && window.__firebaseAuthChecked) {
-        window.handleFirebaseUserState(window.__latestFirebaseUser || null);
+        await window.handleFirebaseUserState(window.__latestFirebaseUser || null);
         return;
       }
-      if (authStateResolved) return;
 
       // 1. Show auth loading state while Firebase determines state (Phase 14D)
-      setAuthLoadingUI();
+      setAuthLoadingUI('Checking your BudgetAI account...');
 
-      // 2. Check if Firebase is initialized and listen for auth state
+      // 2. Wait for Firebase Auth module + persistence initialization (single listener already active in firebase-auth.js)
       try {
-        const fb = await waitForFirebaseAuth(2000);
+        const fb = await waitForFirebaseAuth(3500);
         if (fb && fb.isInitialized()) {
-          const subscribe = fb.subscribeToAuthChanges || fb.onAuthChange;
-          if (typeof subscribe === 'function') {
-            subscribe(window.handleFirebaseUserState);
+          if (authStateResolved || activeDashboardInitPromise) return;
+          if (typeof window.__firebaseAuthChecked !== 'undefined' && window.__firebaseAuthChecked) {
+            await window.handleFirebaseUserState(window.__latestFirebaseUser || null);
+            return;
           }
           // Safety timeout in case network blocks Firebase auth callback
           setTimeout(() => {
-            if (!authStateResolved) {
+            if (!authStateResolved && !activeDashboardInitPromise) {
               authStateResolved = true;
               isAuthenticated = false;
               authenticatedUser = null;
               setAuthenticatedUI(false);
             }
-          }, 2500);
+          }, 4000);
           return;
         }
       } catch (err) {
@@ -5360,6 +5656,9 @@
       }
       try {
         const mod = await import('./firebase-auth.js');
+        if (mod && typeof mod.waitForReady === 'function') {
+          await mod.waitForReady();
+        }
         if (mod && (mod.default || window.FirebaseAuth)) {
           return mod.default || window.FirebaseAuth;
         }
@@ -5794,16 +6093,62 @@
 
     function applyAuthenticatedUser(userData) {
       if (!userData) return;
-      userProfile = Object.assign({}, userProfile, userData);
+      if (userData.name && String(userData.name).trim()) {
+        userProfile.name = userData.name.trim();
+      } else if (!String(userProfile.name || '').trim() && userData.email) {
+        userProfile.name = userData.email.split('@')[0];
+      }
+      if (userData.email && !String(userProfile.email || '').trim()) {
+        userProfile.email = userData.email;
+      }
+      if (userData.phone && !String(userProfile.phone || '').trim()) {
+        userProfile.phone = userData.phone;
+      }
       renderProfileView();
       if (typeof updateProfileDropdownUI === 'function') {
         updateProfileDropdownUI();
       }
     }
 
-    function clearAllNotifications() {
+    async function clearAllNotifications() {
+      const targetUid = authenticatedUser ? authenticatedUser.uid : null;
+      const clearedKeys = loadClearedNotifKeys(targetUid);
+      notificationHistory.forEach(n => {
+        if (n && (n._fromServer || n.id !== undefined)) {
+          const k = getNotificationKey(n);
+          if (k) clearedKeys.add(k);
+        }
+      });
+      saveClearedNotifKeys(targetUid, clearedKeys);
+
       notificationHistory = [];
       updateNotificationCenterUI();
+
+      if (!authenticatedUser) return;
+
+      try {
+        const clearRes = await authorizedFetch('/api/notifications/clear', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({})
+        });
+        if (clearRes.ok && (!authenticatedUser || authenticatedUser.uid === targetUid)) {
+          const listRes = await authorizedFetch('/api/notifications');
+          if (listRes.ok && (!authenticatedUser || authenticatedUser.uid === targetUid)) {
+            const data = await listRes.json();
+            if (data && data.status === 'success' && Array.isArray(data.notifications)) {
+              const updatedCleared = loadClearedNotifKeys(targetUid);
+              data.notifications.forEach(n => {
+                const k = getNotificationKey(n);
+                if (k) updatedCleared.add(k);
+              });
+              saveClearedNotifKeys(targetUid, updatedCleared);
+            }
+          }
+        }
+      } catch (err) {
+        console.warn('Could not clear notifications on backend:', err);
+      }
     }
 
     function formatRelativeTime(date) {
@@ -6190,19 +6535,29 @@
     async function getAuthHeaders(forceRefresh = false) {
       const headers = { 'Content-Type': 'application/json' };
       try {
-        if (window.FirebaseAuth && typeof window.FirebaseAuth.getCurrentUserToken === 'function') {
-          const token = await window.FirebaseAuth.getCurrentUserToken(forceRefresh);
+        const fb = (window.FirebaseAuth && typeof window.FirebaseAuth.getCurrentUserToken === 'function')
+          ? window.FirebaseAuth
+          : await waitForFirebaseAuth(2000);
+        if (fb && typeof fb.getCurrentUserToken === 'function') {
+          const activeUser = typeof fb.getCurrentUser === 'function' ? fb.getCurrentUser() : undefined;
+          const token = await fb.getCurrentUserToken(forceRefresh, activeUser);
           if (token) {
             headers['Authorization'] = 'Bearer ' + token;
           }
         }
-      } catch (e) {}
+      } catch (e) {
+        console.warn('[Auth] Failed to retrieve Firebase ID token:', e);
+      }
       return headers;
     }
 
     async function authorizedFetch(url, options = {}) {
       const baseHeaders = await getAuthHeaders(false);
-      const mergedHeaders = Object.assign({}, baseHeaders, options.headers || {});
+      let activeHeaders = baseHeaders;
+      if (!activeHeaders['Authorization'] && window.FirebaseAuth && typeof window.FirebaseAuth.isInitialized === 'function' && window.FirebaseAuth.isInitialized()) {
+        activeHeaders = await getAuthHeaders(true);
+      }
+      const mergedHeaders = Object.assign({}, activeHeaders, options.headers || {});
       let res = await fetch(url, Object.assign({}, options, { headers: mergedHeaders }));
 
       if (res.status === 401 && window.FirebaseAuth && typeof window.FirebaseAuth.getCurrentUserToken === 'function') {
@@ -6215,14 +6570,78 @@
       return res;
     }
 
+    function clearStateLoadError() {
+      const banner = document.getElementById('state-error-banner');
+      if (banner) banner.style.display = 'none';
+    }
+
+    function renderStateLoadError(message, statusCode = 0) {
+      const banner = document.getElementById('state-error-banner');
+      const bannerMsg = document.getElementById('state-error-msg');
+      if (banner) banner.style.display = 'flex';
+      if (bannerMsg) bannerMsg.innerText = message || 'Unable to load your saved financial data.';
+
+      // Only replace placeholders when no valid state has been loaded yet; never mask failures as $0.00
+      if (!window.currentAppState) {
+        const kpiIds = ['kpi-budget', 'kpi-spent', 'kpi-savings', 'kpi-discretionary'];
+        kpiIds.forEach(id => {
+          const el = document.getElementById(id);
+          if (el) el.innerText = '--';
+        });
+
+        const statusChip = document.getElementById('status-chip');
+        if (statusChip) {
+          statusChip.className = 'status-chip critical';
+          statusChip.innerText = statusCode === 401 ? '🔒 AUTH REQUIRED' : '⚠️ LOAD FAILED';
+        }
+
+        const catCount = document.getElementById('cat-count');
+        const catBars = document.getElementById('cat-bars');
+        if (catCount) catCount.innerText = 'Sync failed';
+        if (catBars) {
+          catBars.innerHTML = `<div style="font-size:0.75rem; color:#FCA5A5; text-align:center; padding:6px;">${escapeHtml(message)}</div>`;
+        }
+
+        const ledgerCount = document.getElementById('ledger-count');
+        const tbody = document.getElementById('ledger-tbody');
+        if (ledgerCount) ledgerCount.innerText = 'Load failed';
+        if (tbody) {
+          tbody.innerHTML = `<tr><td colspan="4" style="text-align:center; color:#FCA5A5; padding:16px;">${escapeHtml(message)} <button type="button" class="btn" onclick="fetchState()" style="margin-left:8px; padding:4px 10px; font-size:0.74rem;">Retry</button></td></tr>`;
+        }
+      }
+    }
+
     async function fetchState() {
+      const reqUid = authenticatedUser ? authenticatedUser.uid : null;
       try {
         const res = await authorizedFetch('/api/state');
-        if (!res.ok) return;
+        if (reqUid && authenticatedUser && authenticatedUser.uid !== reqUid) {
+          return false; // Discard stale state response after account switch
+        }
+        if (!res.ok) {
+          let errMsg = `Server returned HTTP ${res.status}`;
+          try {
+            const errData = await res.json();
+            if (errData && errData.error) errMsg = errData.error;
+          } catch (_) {}
+          console.error(`[fetchState] Error loading /api/state (${res.status}):`, errMsg);
+          const friendly = res.status === 401
+            ? 'Session could not be verified (401). Please retry or sign in again.'
+            : `Failed to restore financial data (${errMsg}).`;
+          renderStateLoadError(friendly, res.status);
+          return false;
+        }
         const data = await res.json();
+        if (reqUid && authenticatedUser && authenticatedUser.uid !== reqUid) {
+          return false;
+        }
+        clearStateLoadError();
         updateUI(data);
+        return true;
       } catch (err) {
-        console.error('Error fetching state:', err);
+        console.error('[fetchState] Error fetching state:', err);
+        renderStateLoadError(`Network error loading financial data: ${err.message || 'request failed'}.`, 0);
+        return false;
       }
     }
 
@@ -6793,21 +7212,34 @@
       if (turnsEl) turnsEl.innerText = `${turns} turns`;
     }
 
-    async function loadSettingsPreferences() {
+    async function loadSettingsPreferences(expectedUid = null) {
+      const targetUid = expectedUid || (authenticatedUser ? authenticatedUser.uid : null);
+      let nextPrefs = Object.assign({}, DEFAULT_APP_PREFERENCES);
       try {
-        const cached = localStorage.getItem('pba_user_preferences');
-        if (cached) {
-          appPreferences = Object.assign({}, appPreferences, JSON.parse(cached));
+        const cachedUid = localStorage.getItem('pba_active_uid');
+        if (targetUid && cachedUid === targetUid) {
+          const cached = localStorage.getItem('pba_user_preferences');
+          if (cached) {
+            nextPrefs = Object.assign({}, DEFAULT_APP_PREFERENCES, JSON.parse(cached));
+          }
+        } else if (cachedUid && targetUid && cachedUid !== targetUid) {
+          localStorage.removeItem('pba_user_preferences');
+          localStorage.removeItem('pba_theme');
         }
       } catch (e) { }
+      appPreferences = nextPrefs;
 
       try {
         const res = await authorizedFetch('/api/preferences');
+        if (targetUid && authenticatedUser && authenticatedUser.uid !== targetUid) {
+          return false; // Ignore stale response if user switched mid-flight
+        }
         if (res.ok) {
           const data = await res.json();
           if (data.status === 'success' && data.preferences) {
-            appPreferences = Object.assign({}, appPreferences, data.preferences);
+            appPreferences = Object.assign({}, DEFAULT_APP_PREFERENCES, data.preferences);
             try {
+              if (targetUid) localStorage.setItem('pba_active_uid', targetUid);
               localStorage.setItem('pba_user_preferences', JSON.stringify(appPreferences));
             } catch (e) { }
           }
@@ -6896,9 +7328,12 @@
         });
         const data = await res.json();
         if (res.ok && data.status === 'success') {
-          appPreferences = Object.assign({}, appPreferences, data.preferences || payload);
+          appPreferences = Object.assign({}, DEFAULT_APP_PREFERENCES, data.preferences || payload);
           applyPreferencesToUI();
           try {
+            if (authenticatedUser && authenticatedUser.uid) {
+              localStorage.setItem('pba_active_uid', authenticatedUser.uid);
+            }
             localStorage.setItem('pba_user_preferences', JSON.stringify(appPreferences));
           } catch (e) { }
 
@@ -6922,26 +7357,43 @@
     // ==========================================================================
     // Phase 12A & 12B: User Profile Backend & Frontend Management
     // ==========================================================================
-    let userProfile = {
-      name: "Sachin",
-      role: "Student",
-      email: "sachin@example.com",
-      phone: "+91 98765-43210",
-      dob: "15 Jan 2003",
-      location: "New Delhi, India",
-      default_category: "food & dining"
-    };
+    function createDefaultUserProfile() {
+      return {
+        name: "",
+        role: "Personal",
+        email: "",
+        phone: "",
+        dob: "",
+        location: "",
+        default_category: "food & dining"
+      };
+    }
+
+    let userProfile = createDefaultUserProfile();
 
     async function fetchProfile() {
+      const reqUid = authenticatedUser ? authenticatedUser.uid : null;
       try {
         const res = await authorizedFetch('/api/profile');
         if (res.ok) {
           const data = await res.json();
+          if (reqUid && authenticatedUser && authenticatedUser.uid !== reqUid) {
+            return; // Discard stale profile response after account switch
+          }
           if (data.status === 'success' && data.profile) {
-            userProfile = Object.assign({}, userProfile, data.profile);
+            const merged = Object.assign({}, createDefaultUserProfile(), data.profile);
             if (authenticatedUser) {
-              userProfile = Object.assign({}, userProfile, authenticatedUser);
+              if (!String(merged.name || '').trim()) {
+                merged.name = authenticatedUser.name || (authenticatedUser.email ? authenticatedUser.email.split('@')[0] : '');
+              }
+              if (!String(merged.email || '').trim() && authenticatedUser.email) {
+                merged.email = authenticatedUser.email;
+              }
+              if (!String(merged.phone || '').trim() && authenticatedUser.phone) {
+                merged.phone = authenticatedUser.phone;
+              }
             }
+            userProfile = merged;
             renderProfileView();
           }
         }
@@ -6961,21 +7413,22 @@
       const catEl = document.getElementById('profile-display-category');
       const avatarEl = document.getElementById('profile-display-avatar');
 
-      const name = userProfile.name || 'Sachin';
-      const role = userProfile.role || 'Student';
+      const email = userProfile.email || '';
+      const name = (userProfile.name && userProfile.name.trim()) ? userProfile.name.trim() : (email ? email.split('@')[0] : 'User');
+      const role = (userProfile.role && userProfile.role.trim()) ? userProfile.role.trim() : 'Personal';
 
       if (nameEl) nameEl.innerText = name;
       if (roleEl) roleEl.innerText = role;
       if (roleBadgeEl) roleBadgeEl.innerText = `${role} • Personal Tier`;
-      if (emailEl) emailEl.innerText = userProfile.email || 'sachin@example.com';
-      if (phoneEl) phoneEl.innerText = userProfile.phone || '+91 98765-43210';
-      if (dobEl) dobEl.innerText = userProfile.dob || '15 Jan 2003';
-      if (locEl) locEl.innerText = userProfile.location || 'New Delhi, India';
+      if (emailEl) emailEl.innerText = email || 'Not set';
+      if (phoneEl) phoneEl.innerText = (userProfile.phone && userProfile.phone.trim()) ? userProfile.phone.trim() : 'Not set';
+      if (dobEl) dobEl.innerText = (userProfile.dob && userProfile.dob.trim()) ? userProfile.dob.trim() : 'Not set';
+      if (locEl) locEl.innerText = (userProfile.location && userProfile.location.trim()) ? userProfile.location.trim() : 'Not set';
       if (catEl) {
         const rawCat = userProfile.default_category || 'food & dining';
         catEl.innerText = rawCat.split(' ').map(w => w.charAt(0).toUpperCase() + w.slice(1)).join(' ');
       }
-      const initial = (name.trim().length > 0) ? name.trim().charAt(0).toUpperCase() : 'S';
+      const initial = (name.trim().length > 0) ? name.trim().charAt(0).toUpperCase() : 'U';
       if (avatarEl) avatarEl.innerText = initial;
 
       // Also keep sidebar & topbar name and avatar synchronized
@@ -7128,7 +7581,6 @@
     }
 
     renderProfileView();
-    fetchProfile();
 
     function updateReportsView(data) {
       const budget = data.monthly_budget || 0;
@@ -8558,6 +9010,10 @@
       lastBudgetAlertThreshold = 'none';
       lastSavingsGoalThreatened = false;
       notificationHistory = [];
+      try {
+        const clearKey = getClearedNotifStorageKey(authenticatedUser ? authenticatedUser.uid : null);
+        if (clearKey) localStorage.removeItem(clearKey);
+      } catch (e) { }
       updateNotificationCenterUI();
       document.getElementById('chat-messages').innerHTML = `
         <div class="msg msg-agent">

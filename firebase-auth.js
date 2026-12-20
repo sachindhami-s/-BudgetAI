@@ -54,28 +54,40 @@ let app = null;
 let auth = null;
 let googleProvider = null;
 let isInitialized = false;
+let authInitPromise = null;
 
-try {
-  const hasValidApiKey = firebaseConfig.apiKey && 
-    firebaseConfig.apiKey !== "YOUR_FIREBASE_API_KEY" && 
-    firebaseConfig.apiKey.trim().length > 0;
+async function initializeFirebaseAuth() {
+  try {
+    const hasValidApiKey = firebaseConfig.apiKey &&
+      firebaseConfig.apiKey !== "YOUR_FIREBASE_API_KEY" &&
+      firebaseConfig.apiKey.trim().length > 0;
 
-  if (hasValidApiKey) {
-    app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
-    auth = getAuth(app);
-    // Phase 14D: Enforce Session persistence instead of Local persistence
-    setPersistence(auth, browserSessionPersistence).catch((persistErr) => {
-      console.warn('[Firebase Auth] Failed to configure browserSessionPersistence:', persistErr);
-    });
-    googleProvider = new GoogleAuthProvider();
-    googleProvider.setCustomParameters({ prompt: 'select_account' });
-    isInitialized = true;
-    console.log('[Firebase Auth] Initialized successfully with browserSessionPersistence for project: personal-budget-assistant-3ce47');
-  } else {
-    console.info('[Firebase Auth] Firebase config placeholder detected. Set your apiKey in firebase-auth.js or window.FIREBASE_CONFIG.');
+    if (hasValidApiKey) {
+      app = getApps().length === 0 ? initializeApp(firebaseConfig) : getApps()[0];
+      auth = getAuth(app);
+      // Phase 14D & 16C: Enforce Session persistence before registering auth listener
+      try {
+        await setPersistence(auth, browserSessionPersistence);
+      } catch (persistErr) {
+        console.warn('[Firebase Auth] Failed to configure browserSessionPersistence:', persistErr);
+      }
+      if (typeof auth.authStateReady === 'function') {
+        try {
+          await auth.authStateReady();
+        } catch (readyErr) {
+          console.warn('[Firebase Auth] authStateReady check warning:', readyErr);
+        }
+      }
+      googleProvider = new GoogleAuthProvider();
+      googleProvider.setCustomParameters({ prompt: 'select_account' });
+      isInitialized = true;
+      console.log('[Firebase Auth] Initialized successfully with browserSessionPersistence for project: personal-budget-assistant-3ce47');
+    } else {
+      console.info('[Firebase Auth] Firebase config placeholder detected. Set your apiKey in firebase-auth.js or window.FIREBASE_CONFIG.');
+    }
+  } catch (initError) {
+    console.warn('[Firebase Auth] Safe initialization warning:', initError.message);
   }
-} catch (initError) {
-  console.warn('[Firebase Auth] Safe initialization warning:', initError.message);
 }
 
 // ---------------------------------------------------------------------------
@@ -250,12 +262,16 @@ export async function changeUserPassword(currentPassword, newPassword) {
  * Obtain the current Firebase user's ID token (Phase 15C Bridge)
  * Returns ID token string or null if unauthenticated. Never exposes passwords.
  */
-export async function getCurrentUserToken(forceRefresh = false) {
-  if (!isInitialized || !auth || !auth.currentUser) {
+export async function getCurrentUserToken(forceRefresh = false, userOverride = undefined) {
+  if (!isInitialized || !auth) {
+    return null;
+  }
+  const targetUser = userOverride !== undefined ? userOverride : auth.currentUser;
+  if (!targetUser) {
     return null;
   }
   try {
-    return await auth.currentUser.getIdToken(forceRefresh);
+    return await targetUser.getIdToken(forceRefresh);
   } catch (error) {
     console.error('[Firebase Auth] Error getting ID token:', error);
     return null;
@@ -365,8 +381,16 @@ export function subscribeToAuthChanges(callback) {
 // ---------------------------------------------------------------------------
 // 5. Expose Firebase Auth API to Global Scope for index.html
 // ---------------------------------------------------------------------------
+export function waitForReady() {
+  if (!authInitPromise) {
+    authInitPromise = initializeFirebaseAuth();
+  }
+  return authInitPromise;
+}
+
 const FirebaseAuthAPI = {
   isInitialized: () => isInitialized,
+  waitForReady: waitForReady,
   getAuth: () => auth,
   getCurrentUser: () => (auth ? auth.currentUser : null),
   getCurrentUserToken: getCurrentUserToken,
@@ -399,23 +423,26 @@ const FirebaseAuthAPI = {
   getFriendlyError: getFriendlyAuthErrorMessage
 };
 
-if (typeof window !== 'undefined') {
-  window.FirebaseAuth = FirebaseAuthAPI;
-  window.__firebaseAuthReady = true;
-  
-  // Start auth listener if initialized
-  if (isInitialized && auth) {
-    subscribeToAuthChanges((user) => {
-      window.__latestFirebaseUser = user;
-      window.__firebaseAuthChecked = true;
-      if (typeof window.handleFirebaseUserState === 'function') {
-        window.handleFirebaseUserState(user);
-      }
-    });
-  }
+authInitPromise = initializeFirebaseAuth().then(() => {
+  if (typeof window !== 'undefined') {
+    window.FirebaseAuth = FirebaseAuthAPI;
+    window.__firebaseAuthReady = true;
 
-  // Dispatch custom ready event
-  window.dispatchEvent(new CustomEvent('firebase-auth-ready', { detail: FirebaseAuthAPI }));
-}
+    // Start single auth listener only after session persistence initialization resolves
+    if (isInitialized && auth) {
+      subscribeToAuthChanges((user) => {
+        window.__latestFirebaseUser = user;
+        window.__firebaseAuthChecked = true;
+        if (typeof window.handleFirebaseUserState === 'function') {
+          window.handleFirebaseUserState(user);
+        }
+      });
+    }
+
+    // Dispatch custom ready event
+    window.dispatchEvent(new CustomEvent('firebase-auth-ready', { detail: FirebaseAuthAPI }));
+  }
+  return FirebaseAuthAPI;
+});
 
 export default FirebaseAuthAPI;

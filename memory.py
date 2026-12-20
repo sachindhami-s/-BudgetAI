@@ -41,8 +41,9 @@ class AgentMemory:
         observations: List[str],
         final_response: str
     ) -> Turn:
+        next_turn_id = max((int(t.turn_id) for t in self.turns if t.turn_id is not None), default=0) + 1
         turn = Turn(
-            turn_id=len(self.turns) + 1,
+            turn_id=next_turn_id,
             user_query=user_query,
             thoughts=thoughts,
             actions=actions,

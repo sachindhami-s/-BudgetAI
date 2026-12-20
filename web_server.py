@@ -4,17 +4,19 @@ Run directly via: python web_server.py
 Zero dependencies required (pure Python standard library).
 """
 
+import copy
 import json
+import math
 import os
 import sys
 import mimetypes
 from datetime import datetime
-from http.server import HTTPServer, BaseHTTPRequestHandler
+from http.server import ThreadingHTTPServer, BaseHTTPRequestHandler
 from urllib.parse import urlparse, parse_qs, unquote
 
 # Import Agent Core
 from tools import BudgetTools
-from memory import AgentMemory
+from memory import AgentMemory, Turn
 from agent import PersonalBudgetAgent
 
 # Import Firebase Admin & Database Connection Layer (Phase 15C)
@@ -41,64 +43,12 @@ PROHIBITED_STATIC_EXTENSIONS = (
     ".pem", ".key", ".p12", ".log", ".txt", ".md", ".ipynb", ".bak", ".tmp"
 )
 
-# ---------------------------------------------------------------------------
-# Global Agent + Budget State
-# ---------------------------------------------------------------------------
-tools_instance = BudgetTools()
-memory_instance = AgentMemory()
-agent_instance = PersonalBudgetAgent(tools=tools_instance, memory=memory_instance)
+MAX_REQUEST_BODY_BYTES = 1024 * 1024
 
-# Per-category budget allocations  {category_key: budget_amount}
-budget_plan: dict = {}
-
-# User profile
-profile: dict = {
-    "name": "Sachin",
-    "role": "Student",
-    "email": "sachin@example.com",
-    "phone": "+91 98765-43210",
-    "dob": "15 Jan 2003",
-    "location": "New Delhi, India",
-    "member_since": "May 2025",
-    "currency": "INR",
-    "default_category": "food & dining"
-}
-
-# ---------------------------------------------------------------------------
-# Session Authentication State (Phase 13B)
-# ---------------------------------------------------------------------------
-authenticated: bool = False
-authenticated_user: dict = None
-
-# Default session preferences
-DEFAULT_PREFERENCES: dict = {
-    "currency": "INR",
-    "date_format": "DD/MM/YYYY",
-    "theme": "Dark",
-    "ai_assistant": True,
-    "voice_assistant": True,
-    "speech_responses": True,
-    "react_reasoning": True,
-    "budget_alerts": True,
-    "savings_alerts": True,
-    "expense_alerts": True,
-    "ai_notifications": True
-}
-
-# Current session preferences
-preferences: dict = DEFAULT_PREFERENCES.copy()
-
-# Notification feed
-notifications: list = [
-    {"id": 1, "type": "alert",   "title": "Budget Alert",          "message": "You've spent 82% of your Food & Dining budget.",         "time": "2m ago",  "read": False},
-    {"id": 2, "type": "expense", "title": "Expense Added",         "message": "Pizza - \u20b9450 has been added successfully.",           "time": "12m ago", "read": False},
-    {"id": 3, "type": "savings", "title": "Savings Reminder",      "message": "Don't forget to save for your goal this month.",          "time": "1h ago",  "read": False},
-    {"id": 4, "type": "goal",    "title": "Goal Progress",         "message": "You have completed 50% of your \u20b95,000 savings goal!", "time": "3h ago",  "read": True},
-    {"id": 5, "type": "report",  "title": "Monthly Summary Ready", "message": "Your monthly summary is ready to download.",              "time": "5h ago",  "read": True},
-    {"id": 6, "type": "tip",     "title": "Tip of the Day",        "message": "Try tracking every expense for smarter saving!",          "time": "7h ago",  "read": True},
-    {"id": 7, "type": "alert",   "title": "Budget Alert",          "message": "Transport budget is running low.",                        "time": "1d ago",  "read": True},
-    {"id": 8, "type": "system",  "title": "System Update",         "message": "We've updated our terms and privacy policy.",            "time": "2d ago",  "read": True},
-]
+ALLOWED_PROFILE_FIELDS = (
+    "name", "role", "email", "phone", "dob",
+    "location", "member_since", "currency", "default_category"
+)
 
 
 def get_authenticated_user(handler: BaseHTTPRequestHandler):
@@ -133,12 +83,129 @@ def get_authenticated_user(handler: BaseHTTPRequestHandler):
         return None
 
 
-def initialize_sample_data():
-    """Pre-load demo expenses, budget, and savings goal matching the dashboard images."""
-    global tools_instance, budget_plan
+def _serialize_memory(memory: AgentMemory) -> dict:
+    """Serializes AgentMemory turns and full context for per-user Firestore persistence."""
+    serialized_turns = [
+        {
+            "turn_id": t.turn_id,
+            "user_query": t.user_query,
+            "thoughts": list(t.thoughts),
+            "actions": list(t.actions),
+            "observations": list(t.observations),
+            "final_response": t.final_response,
+        }
+        for t in memory.turns[-50:]
+    ]
+    ctx = copy.deepcopy(memory.context) if isinstance(memory.context, dict) else {}
+    raw_budget = ctx.get("monthly_budget")
+    ctx["monthly_budget"] = float(raw_budget) if raw_budget is not None else None
+    raw_savings = ctx.get("savings_goal")
+    ctx["savings_goal"] = float(raw_savings) if raw_savings is not None else 0.0
+    raw_prefs = ctx.get("user_preferences")
+    ctx["user_preferences"] = copy.deepcopy(raw_prefs) if isinstance(raw_prefs, dict) else {}
+    return {
+        "turns": serialized_turns,
+        "context": ctx,
+    }
 
-    tools_instance.monthly_budget = 10000.0
-    tools_instance.savings_goal = 5000.0
+
+def _save_preserved_user_state(
+    uid: str,
+    top_updates: dict,
+    context_updates: dict,
+    email: str = "",
+    existing_state: dict = None,
+) -> None:
+    """Updates target state and memory.context keys while preserving existing turns and context keys."""
+    user_state = existing_state if existing_state is not None else database.get_user_state(uid, email=email)
+    existing_mem = user_state.get("memory", {})
+    mem_turns = (
+        list(existing_mem.get("turns", []))
+        if isinstance(existing_mem, dict) and isinstance(existing_mem.get("turns"), list)
+        else []
+    )
+    mem_ctx = (
+        copy.deepcopy(existing_mem.get("context", {}))
+        if isinstance(existing_mem, dict) and isinstance(existing_mem.get("context"), dict)
+        else {}
+    )
+    mem_ctx.update(copy.deepcopy(context_updates))
+
+    payload = copy.deepcopy(top_updates)
+    payload["memory"] = {
+        "turns": mem_turns[-50:],
+        "context": mem_ctx,
+    }
+    database.save_user_state(uid, payload)
+
+
+def _build_user_context(uid: str, email: str = ""):
+    """
+    Loads isolated, request-scoped BudgetTools, AgentMemory, PersonalBudgetAgent,
+    and persisted user state strictly for the verified Firebase UID.
+    """
+    user_state = database.get_user_state(uid, email=email)
+    user_expenses = database.get_expenses(uid)
+
+    mem_data = user_state.get("memory", {})
+    stored_ctx = mem_data.get("context", {}) if isinstance(mem_data, dict) else {}
+
+    tools = BudgetTools()
+    tools.expenses = user_expenses
+
+    raw_budget = user_state.get("monthly_budget")
+    if raw_budget is not None:
+        tools.monthly_budget = float(raw_budget)
+    elif stored_ctx.get("monthly_budget") is not None:
+        tools.monthly_budget = float(stored_ctx.get("monthly_budget"))
+    else:
+        tools.monthly_budget = None
+
+    raw_savings = user_state.get("savings_goal")
+    if raw_savings is not None:
+        tools.savings_goal = float(raw_savings)
+    elif stored_ctx.get("savings_goal") is not None:
+        tools.savings_goal = float(stored_ctx.get("savings_goal"))
+    else:
+        tools.savings_goal = 0.0
+
+    persisted_prefs = user_state.get("preferences", {})
+    mem_prefs = stored_ctx.get("user_preferences", {})
+    merged_prefs = copy.deepcopy(mem_prefs) if isinstance(mem_prefs, dict) else {}
+    if isinstance(persisted_prefs, dict):
+        merged_prefs.update(copy.deepcopy(persisted_prefs))
+
+    hydrated_ctx = copy.deepcopy(stored_ctx) if isinstance(stored_ctx, dict) else {}
+    hydrated_ctx["monthly_budget"] = tools.monthly_budget
+    hydrated_ctx["savings_goal"] = tools.savings_goal
+    hydrated_ctx["user_preferences"] = merged_prefs
+
+    memory = AgentMemory()
+    memory.context = hydrated_ctx
+    for t_dict in mem_data.get("turns", []):
+        memory.turns.append(
+            Turn(
+                turn_id=int(t_dict.get("turn_id", len(memory.turns) + 1)),
+                user_query=str(t_dict.get("user_query", "")),
+                thoughts=list(t_dict.get("thoughts", [])),
+                actions=list(t_dict.get("actions", [])),
+                observations=list(t_dict.get("observations", [])),
+                final_response=str(t_dict.get("final_response", "")),
+            )
+        )
+
+    agent = PersonalBudgetAgent(tools=tools, memory=memory)
+    return user_state, tools, memory, agent
+
+
+def initialize_sample_data():
+    """
+    Builds an isolated sample demo dataset exclusively for standalone demo/testing
+    workflows. Never attached to global server state or real user accounts.
+    """
+    demo_tools = BudgetTools()
+    demo_tools.monthly_budget = 10000.0
+    demo_tools.savings_goal = 5000.0
 
     sample_expenses = [
         {"item": "Pizza",               "amount": 450,  "category": "food & dining",    "date": "25 May 2025", "payment_mode": "UPI"},
@@ -153,9 +220,9 @@ def initialize_sample_data():
         {"item": "Miscellaneous",       "amount": 320,  "category": "others",           "date": "21 May 2025", "payment_mode": "Cash"},
     ]
     for exp in sample_expenses:
-        tools_instance.add_expense(**exp)
+        demo_tools.add_expense(**exp)
 
-    budget_plan = {
+    demo_budget_plan = {
         "food & dining":    3000,
         "transport":        1500,
         "entertainment":    1000,
@@ -163,10 +230,7 @@ def initialize_sample_data():
         "bills & utilities":2000,
         "others":           1000,
     }
-
-
-# Boot sample data
-initialize_sample_data()
+    return demo_tools, demo_budget_plan
 
 
 # ---------------------------------------------------------------------------
@@ -175,7 +239,12 @@ initialize_sample_data()
 class BudgetAgentHTTPRequestHandler(BaseHTTPRequestHandler):
 
     def log_message(self, format, *args):
-        sys.stderr.write(f"[HTTP] {self.command} {self.path} - {args[0]}\n")
+        try:
+            msg = format % args
+        except Exception:
+            msg = " ".join(str(a) for a in args) if args else str(format)
+        sys.stderr.write(f"[HTTP] {self.command} {self.path} - {msg}\n")
+        sys.stderr.flush()
 
     def _send_json(self, data, status=200):
         body = json.dumps(data, indent=2, ensure_ascii=False).encode("utf-8")
@@ -231,24 +300,10 @@ class BudgetAgentHTTPRequestHandler(BaseHTTPRequestHandler):
 
         # --- /api/auth/status (Phase 13B) ---
         if path == "/api/auth/status":
-            if not authenticated:
-                self._send_json({
-                    "status": "success",
-                    "authenticated": False
-                })
-            else:
-                user_info = authenticated_user if authenticated_user else {
-                    "name": profile.get("name", "Sachin"),
-                    "role": profile.get("role", "Student"),
-                    "email": profile.get("email", ""),
-                    "phone": profile.get("phone", "+91 98765-43210"),
-                    "location": profile.get("location", "New Delhi, India")
-                }
-                self._send_json({
-                    "status": "success",
-                    "authenticated": True,
-                    "user": user_info
-                })
+            self._send_json({
+                "status": "success",
+                "authenticated": False
+            })
             return
 
         # --- Strict Firebase Auth Enforcement for all protected /api/* GET routes ---
@@ -257,62 +312,89 @@ class BudgetAgentHTTPRequestHandler(BaseHTTPRequestHandler):
             if not auth_user:
                 return
 
+            uid = auth_user["uid"]
+            email = auth_user.get("email", "")
+
             # --- /api/auth/me (Phase 15C: Secure Firebase User Identity Bridge) ---
             if path == "/api/auth/me":
                 self._send_json({
                     "authenticated": True,
-                    "uid": auth_user["uid"],
-                    "email": auth_user.get("email", "")
+                    "uid": uid,
+                    "email": email
                 }, status=200)
                 return
 
             # --- /api/state ---
             if path == "/api/state":
                 try:
-                    user_expenses = database.get_expenses(auth_user["uid"])
-                    tools_instance.expenses = user_expenses
+                    user_state, tools, memory, _ = _build_user_context(uid, email=email)
                 except Exception as fs_err:
-                    sys.stderr.write(f"[Firestore] Error loading state for {auth_user['uid']}: {fs_err}\n")
+                    sys.stderr.write(f"[Firestore] Error loading state for {uid}: {fs_err}\n")
                     self._send_json({"error": "Database service unavailable."}, status=500)
                     return
 
-                summary_raw = tools_instance.get_summary()
+                summary_raw = tools.get_summary()
                 summary = json.loads(summary_raw)
-                status_raw = tools_instance.check_budget_status()
+                status_raw = tools.check_budget_status()
                 status_json = json.loads(status_raw)
-                mem_snapshot = memory_instance.get_context_snapshot()
+                mem_snapshot = memory.get_context_snapshot()
 
                 state = {
-                    "monthly_budget": tools_instance.monthly_budget,
-                    "savings_goal":   tools_instance.savings_goal,
+                    "monthly_budget": tools.monthly_budget,
+                    "savings_goal":   tools.savings_goal,
                     "total_spent":    summary.get("total_spent", 0.0),
                     "categories":     summary.get("categories", {}),
-                    "expenses":       tools_instance.expenses,
+                    "expenses":       tools.expenses,
                     "budget_status":  status_json,
+                    "budget_plan":    user_state.get("budget_plan", {}),
                     "memory":         mem_snapshot,
-                    "registered_tools": [t["name"] for t in tools_instance.get_tool_definitions()]
+                    "registered_tools": [t["name"] for t in tools.get_tool_definitions()]
                 }
                 self._send_json(state)
                 return
 
             # --- /api/budget-plan ---
             if path == "/api/budget-plan":
-                self._send_json({"status": "success", "budget_plan": budget_plan})
+                try:
+                    user_state = database.get_user_state(uid, email=email)
+                except Exception as fs_err:
+                    sys.stderr.write(f"[Firestore] Error loading budget plan for {uid}: {fs_err}\n")
+                    self._send_json({"error": "Database service unavailable."}, status=500)
+                    return
+                self._send_json({"status": "success", "budget_plan": user_state.get("budget_plan", {})})
                 return
 
             # --- /api/profile ---
             if path == "/api/profile":
-                self._send_json({"status": "success", "profile": profile})
+                try:
+                    user_state = database.get_user_state(uid, email=email)
+                except Exception as fs_err:
+                    sys.stderr.write(f"[Firestore] Error loading profile for {uid}: {fs_err}\n")
+                    self._send_json({"error": "Database service unavailable."}, status=500)
+                    return
+                self._send_json({"status": "success", "profile": user_state.get("profile", {})})
                 return
 
             # --- /api/notifications ---
             if path == "/api/notifications":
-                self._send_json({"status": "success", "notifications": notifications})
+                try:
+                    user_state = database.get_user_state(uid, email=email)
+                except Exception as fs_err:
+                    sys.stderr.write(f"[Firestore] Error loading notifications for {uid}: {fs_err}\n")
+                    self._send_json({"error": "Database service unavailable."}, status=500)
+                    return
+                self._send_json({"status": "success", "notifications": user_state.get("notifications", [])})
                 return
 
             # --- /api/preferences ---
             if path == "/api/preferences":
-                self._send_json({"status": "success", "preferences": preferences})
+                try:
+                    user_state = database.get_user_state(uid, email=email)
+                except Exception as fs_err:
+                    sys.stderr.write(f"[Firestore] Error loading preferences for {uid}: {fs_err}\n")
+                    self._send_json({"error": "Database service unavailable."}, status=500)
+                    return
+                self._send_json({"status": "success", "preferences": user_state.get("preferences", {})})
                 return
 
             self._send_json({"error": "Endpoint not found"}, status=404)
@@ -346,15 +428,25 @@ class BudgetAgentHTTPRequestHandler(BaseHTTPRequestHandler):
     # POST handlers
     # ------------------------------------------------------------------
     def do_POST(self):
-        global tools_instance, memory_instance, agent_instance, budget_plan, profile, notifications, preferences, authenticated, authenticated_user
-
         parsed = urlparse(self.path)
         path = parsed.path
-        content_length = int(self.headers.get("Content-Length", 0))
+
+        try:
+            content_length = int(self.headers.get("Content-Length", 0))
+        except (ValueError, TypeError):
+            self._send_json({"error": "Invalid Content-Length header"}, status=400)
+            return
+
+        if content_length < 0 or content_length > MAX_REQUEST_BODY_BYTES:
+            self._send_json({"error": "Request body too large or invalid"}, status=400)
+            return
+
         raw_body = self.rfile.read(content_length).decode("utf-8") if content_length > 0 else "{}"
 
         try:
             body = json.loads(raw_body)
+            if not isinstance(body, dict):
+                body = {}
         except Exception:
             body = {}
 
@@ -369,8 +461,6 @@ class BudgetAgentHTTPRequestHandler(BaseHTTPRequestHandler):
 
         # --- /api/auth/logout (Phase 13B) ---
         if path == "/api/auth/logout":
-            authenticated = False
-            authenticated_user = None
             self._send_json({
                 "status": "success",
                 "authenticated": False,
@@ -387,14 +477,55 @@ class BudgetAgentHTTPRequestHandler(BaseHTTPRequestHandler):
             self.send_error(404, "Endpoint not found")
             return
 
+        uid = auth_user["uid"]
+        email = auth_user.get("email", "")
+
         # --- /api/chat ---
         if path == "/api/chat":
-            user_message = body.get("message", "").strip()
+            user_message = str(body.get("message", "")).strip()
             if not user_message:
                 self._send_json({"error": "Empty message"}, status=400)
                 return
 
-            result = agent_instance.run(user_message)
+            try:
+                user_state, tools, memory, agent = _build_user_context(uid, email=email)
+            except Exception as fs_err:
+                sys.stderr.write(f"[Firestore] Error loading chat context for {uid}: {fs_err}\n")
+                self._send_json({"error": "Database service unavailable."}, status=500)
+                return
+
+            initial_count = len(tools.expenses)
+            result = agent.run(user_message)
+
+            try:
+                new_expenses = tools.expenses[initial_count:]
+                if new_expenses:
+                    next_id = max([e.get("id", 0) for e in tools.expenses[:initial_count] if isinstance(e.get("id"), int)] + [0]) + 1
+                    user_notifs = list(user_state.get("notifications", []))
+                    for exp in new_expenses:
+                        exp["id"] = next_id
+                        next_id += 1
+                        database.save_expense(uid, exp)
+                        user_notifs.insert(0, {
+                            "id":      len(user_notifs) + 1,
+                            "type":    "expense",
+                            "title":   "Expense Added",
+                            "message": f"{exp.get('item', '')} - \u20b9{float(exp.get('amount', 0)):.0f} added successfully.",
+                            "time":    "just now",
+                            "read":    False,
+                        })
+                    user_state["notifications"] = user_notifs[:50]
+
+                database.save_user_state(uid, {
+                    "monthly_budget": tools.monthly_budget,
+                    "savings_goal": float(tools.savings_goal) if tools.savings_goal is not None else 0.0,
+                    "notifications": user_state.get("notifications", []),
+                    "memory": _serialize_memory(memory),
+                })
+            except Exception as fs_err:
+                sys.stderr.write(f"[Firestore] Error saving chat state for {uid}: {fs_err}\n")
+                self._send_json({"status": "error", "error": "Database service unavailable. Could not persist chat updates."}, status=500)
+                return
 
             serializable_trace = []
             for t in result["trace"]:
@@ -408,8 +539,8 @@ class BudgetAgentHTTPRequestHandler(BaseHTTPRequestHandler):
                     "final_answer": t.final_answer
                 })
 
-            summary    = json.loads(tools_instance.get_summary())
-            status_json = json.loads(tools_instance.check_budget_status())
+            summary    = json.loads(tools.get_summary())
+            status_json = json.loads(tools.check_budget_status())
 
             self._send_json({
                 "status":      "success",
@@ -417,19 +548,20 @@ class BudgetAgentHTTPRequestHandler(BaseHTTPRequestHandler):
                 "steps_taken": result["steps_taken"],
                 "trace":       serializable_trace,
                 "state": {
-                    "monthly_budget": tools_instance.monthly_budget,
-                    "savings_goal":   tools_instance.savings_goal,
+                    "monthly_budget": tools.monthly_budget,
+                    "savings_goal":   tools.savings_goal,
                     "total_spent":    summary.get("total_spent", 0.0),
                     "categories":     summary.get("categories", {}),
-                    "expenses":       tools_instance.expenses,
-                    "budget_status":  status_json
+                    "expenses":       tools.expenses,
+                    "budget_status":  status_json,
+                    "budget_plan":    user_state.get("budget_plan", {})
                 }
             })
             return
 
         # --- /api/expense/add ---
         if path == "/api/expense/add":
-            item         = body.get("item", "").strip()
+            item         = str(body.get("item", "")).strip()
             amount       = body.get("amount", 0)
             category     = body.get("category", "general")
             date         = body.get("date", datetime.now().strftime("%d %b %Y"))
@@ -439,32 +571,42 @@ class BudgetAgentHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Item name is required"}, status=400)
                 return
 
-            uid = auth_user["uid"]
             try:
-                current_expenses = database.get_expenses(uid)
-                tools_instance.expenses = current_expenses
+                amt_val = float(amount)
+                if not math.isfinite(amt_val) or amt_val <= 0:
+                    self._send_json({"status": "error", "error": "Expense amount must be a positive finite number."}, status=400)
+                    return
+            except (ValueError, TypeError):
+                self._send_json({"status": "error", "error": "Invalid expense amount."}, status=400)
+                return
 
-                result = tools_instance.add_expense(item=item, amount=amount, category=category,
-                                                    date=date, payment_mode=payment_mode)
+            try:
+                user_state, tools, _, _ = _build_user_context(uid, email=email)
+                existing_count = len(tools.expenses)
+
+                result = tools.add_expense(item=item, amount=amt_val, category=category,
+                                           date=date, payment_mode=payment_mode)
                 result_data = json.loads(result)
 
                 if result_data.get("status") == "success":
                     entry = result_data.get("entry", {})
-                    max_id = max([e.get("id", 0) for e in current_expenses if isinstance(e.get("id"), int)] + [0]) + 1
+                    max_id = max([e.get("id", 0) for e in tools.expenses[:existing_count] if isinstance(e.get("id"), int)] + [0]) + 1
                     entry["id"] = max_id
-                    tools_instance.expenses[-1]["id"] = max_id
+                    tools.expenses[-1]["id"] = max_id
                     result_data["entry"]["id"] = max_id
 
                     database.save_expense(uid, entry)
 
-                    notifications.insert(0, {
-                        "id":      len(notifications) + 1,
+                    user_notifs = list(user_state.get("notifications", []))
+                    user_notifs.insert(0, {
+                        "id":      len(user_notifs) + 1,
                         "type":    "expense",
                         "title":   "Expense Added",
-                        "message": f"{item} - \u20b9{float(amount):.0f} added successfully.",
+                        "message": f"{item} - \u20b9{amt_val:.0f} added successfully.",
                         "time":    "just now",
                         "read":    False
                     })
+                    database.save_user_state(uid, {"notifications": user_notifs[:50]})
                 self._send_json(result_data)
                 return
             except Exception as fs_err:
@@ -479,13 +621,11 @@ class BudgetAgentHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Expense ID is required"}, status=400)
                 return
 
-            uid = auth_user["uid"]
             try:
                 deleted = database.delete_expense(uid, expense_id)
                 if not deleted:
                     self._send_json({"status": "error", "error": f"Expense #{expense_id} not found."}, status=404)
                     return
-                tools_instance.expenses = [e for e in tools_instance.expenses if str(e.get("id")) != str(expense_id)]
                 self._send_json({"status": "success", "message": f"Expense #{expense_id} deleted successfully."})
                 return
             except Exception as fs_err:
@@ -500,11 +640,23 @@ class BudgetAgentHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "Amount is required"}, status=400)
                 return
             try:
-                tools_instance.monthly_budget = float(amount)
-                self._send_json({"status": "success", "monthly_budget": tools_instance.monthly_budget,
-                                 "message": f"Monthly budget set to \u20b9{tools_instance.monthly_budget:.2f}"})
+                budget_val = float(amount)
+                if not math.isfinite(budget_val) or budget_val <= 0:
+                    self._send_json({"error": "Budget amount must be a positive finite number"}, status=400)
+                    return
+                _save_preserved_user_state(
+                    uid,
+                    {"monthly_budget": budget_val},
+                    {"monthly_budget": budget_val},
+                    email=email,
+                )
+                self._send_json({"status": "success", "monthly_budget": budget_val,
+                                 "message": f"Monthly budget set to \u20b9{budget_val:.2f}"})
             except (ValueError, TypeError):
                 self._send_json({"error": "Invalid amount"}, status=400)
+            except Exception as fs_err:
+                sys.stderr.write(f"[Firestore] Error saving budget for {uid}: {fs_err}\n")
+                self._send_json({"error": "Database service unavailable."}, status=500)
             return
 
         # --- /api/savings/set ---
@@ -513,7 +665,29 @@ class BudgetAgentHTTPRequestHandler(BaseHTTPRequestHandler):
             if amount is None:
                 self._send_json({"error": "Amount is required"}, status=400)
                 return
-            result = json.loads(tools_instance.set_savings_goal(amount))
+            try:
+                sav_val = float(amount)
+                if not math.isfinite(sav_val) or sav_val < 0:
+                    self._send_json({"status": "error", "error": "Savings goal must be a non-negative finite number."}, status=400)
+                    return
+            except (ValueError, TypeError):
+                self._send_json({"status": "error", "error": "Invalid savings goal amount."}, status=400)
+                return
+
+            tools = BudgetTools()
+            result = json.loads(tools.set_savings_goal(sav_val))
+            if result.get("status") == "success":
+                try:
+                    _save_preserved_user_state(
+                        uid,
+                        {"savings_goal": tools.savings_goal},
+                        {"savings_goal": tools.savings_goal},
+                        email=email,
+                    )
+                except Exception as fs_err:
+                    sys.stderr.write(f"[Firestore] Error saving savings goal for {uid}: {fs_err}\n")
+                    self._send_json({"status": "error", "error": "Database service unavailable."}, status=500)
+                    return
             self._send_json(result)
             return
 
@@ -523,8 +697,23 @@ class BudgetAgentHTTPRequestHandler(BaseHTTPRequestHandler):
             if not isinstance(new_plan, dict):
                 self._send_json({"error": "plan must be an object"}, status=400)
                 return
-            budget_plan.update({k.lower(): float(v) for k, v in new_plan.items()})
-            self._send_json({"status": "success", "budget_plan": budget_plan})
+            try:
+                parsed_plan = {}
+                for k, v in new_plan.items():
+                    fv = float(v)
+                    if not math.isfinite(fv) or fv < 0:
+                        raise ValueError("Invalid allocation")
+                    parsed_plan[str(k).strip().lower()] = fv
+                user_state = database.get_user_state(uid, email=email)
+                updated_plan = dict(user_state.get("budget_plan", {}))
+                updated_plan.update(parsed_plan)
+                database.save_user_state(uid, {"budget_plan": updated_plan})
+                self._send_json({"status": "success", "budget_plan": updated_plan})
+            except (ValueError, TypeError):
+                self._send_json({"error": "All plan allocations must be non-negative finite numbers"}, status=400)
+            except Exception as fs_err:
+                sys.stderr.write(f"[Firestore] Error saving budget plan for {uid}: {fs_err}\n")
+                self._send_json({"error": "Database service unavailable."}, status=500)
             return
 
         # --- /api/profile/set ---
@@ -533,19 +722,32 @@ class BudgetAgentHTTPRequestHandler(BaseHTTPRequestHandler):
             if not isinstance(updates, dict):
                 self._send_json({"error": "profile must be an object"}, status=400)
                 return
-            profile.update(updates)
-            if authenticated and authenticated_user:
-                for k in ("name", "role", "email", "phone", "location"):
-                    if k in profile:
-                        authenticated_user[k] = profile[k]
-            self._send_json({"status": "success", "profile": profile})
+            try:
+                user_state = database.get_user_state(uid, email=email)
+                user_profile = dict(user_state.get("profile", {}))
+                for k in ALLOWED_PROFILE_FIELDS:
+                    if k in updates and updates[k] is not None:
+                        user_profile[k] = str(updates[k]).strip()
+                database.save_user_state(uid, {"profile": user_profile})
+                self._send_json({"status": "success", "profile": user_profile})
+            except Exception as fs_err:
+                sys.stderr.write(f"[Firestore] Error saving profile for {uid}: {fs_err}\n")
+                self._send_json({"error": "Database service unavailable."}, status=500)
             return
 
         # --- /api/notifications/clear ---
         if path == "/api/notifications/clear":
-            for n in notifications:
-                n["read"] = True
-            self._send_json({"status": "success", "message": "All notifications marked as read."})
+            try:
+                user_state = database.get_user_state(uid, email=email)
+                user_notifs = list(user_state.get("notifications", []))
+                for n in user_notifs:
+                    if isinstance(n, dict):
+                        n["read"] = True
+                database.save_user_state(uid, {"notifications": user_notifs})
+                self._send_json({"status": "success", "message": "All notifications marked as read."})
+            except Exception as fs_err:
+                sys.stderr.write(f"[Firestore] Error clearing notifications for {uid}: {fs_err}\n")
+                self._send_json({"error": "Database service unavailable."}, status=500)
             return
 
         # --- /api/preferences ---
@@ -555,45 +757,58 @@ class BudgetAgentHTTPRequestHandler(BaseHTTPRequestHandler):
                 self._send_json({"error": "preferences must be an object"}, status=400)
                 return
 
-            valid_currencies = {"INR", "USD"}
-            valid_date_formats = {"DD/MM/YYYY", "YYYY-MM-DD", "MM/DD/YYYY"}
+            try:
+                user_state = database.get_user_state(uid, email=email)
+                user_prefs = dict(user_state.get("preferences", {}))
 
-            if "currency" in input_prefs:
-                c_val = str(input_prefs["currency"]).strip().upper()
-                if c_val in valid_currencies:
-                    preferences["currency"] = c_val
+                valid_currencies = {"INR", "USD"}
+                valid_date_formats = {"DD/MM/YYYY", "YYYY-MM-DD", "MM/DD/YYYY"}
 
-            if "date_format" in input_prefs:
-                df_val = str(input_prefs["date_format"]).strip()
-                if df_val in valid_date_formats:
-                    preferences["date_format"] = df_val
+                if "currency" in input_prefs:
+                    c_val = str(input_prefs["currency"]).strip().upper()
+                    if c_val in valid_currencies:
+                        user_prefs["currency"] = c_val
 
-            if "theme" in input_prefs:
-                t_val = str(input_prefs["theme"]).strip()
-                if t_val.lower() == "dark":
-                    preferences["theme"] = "Dark"
+                if "date_format" in input_prefs:
+                    df_val = str(input_prefs["date_format"]).strip()
+                    if df_val in valid_date_formats:
+                        user_prefs["date_format"] = df_val
 
-            bool_fields = [
-                "ai_assistant", "voice_assistant", "speech_responses",
-                "react_reasoning", "budget_alerts", "savings_alerts",
-                "expense_alerts", "ai_notifications"
-            ]
-            for bf in bool_fields:
-                if bf in input_prefs and isinstance(input_prefs[bf], bool):
-                    preferences[bf] = input_prefs[bf]
+                if "theme" in input_prefs:
+                    t_val = str(input_prefs["theme"]).strip().lower()
+                    if t_val in ("dark", "light"):
+                        user_prefs["theme"] = t_val.capitalize()
 
-            self._send_json({"status": "success", "preferences": preferences})
+                bool_fields = [
+                    "ai_assistant", "voice_assistant", "speech_responses",
+                    "react_reasoning", "budget_alerts", "savings_alerts",
+                    "expense_alerts", "ai_notifications"
+                ]
+                for bf in bool_fields:
+                    if bf in input_prefs and isinstance(input_prefs[bf], bool):
+                        user_prefs[bf] = input_prefs[bf]
+
+                _save_preserved_user_state(
+                    uid,
+                    {"preferences": user_prefs},
+                    {"user_preferences": dict(user_prefs)},
+                    email=email,
+                    existing_state=user_state,
+                )
+                self._send_json({"status": "success", "preferences": user_prefs})
+            except Exception as fs_err:
+                sys.stderr.write(f"[Firestore] Error saving preferences for {uid}: {fs_err}\n")
+                self._send_json({"error": "Database service unavailable."}, status=500)
             return
 
         # --- /api/reset ---
         if path == "/api/reset":
-            tools_instance  = BudgetTools()
-            memory_instance = AgentMemory()
-            agent_instance  = PersonalBudgetAgent(tools=tools_instance, memory=memory_instance)
-            budget_plan.clear()
-            preferences = DEFAULT_PREFERENCES.copy()
-            initialize_sample_data()
-            self._send_json({"status": "success", "message": "Agent and ledger reset to sample data."})
+            try:
+                database.reset_user_data(uid, email=email)
+                self._send_json({"status": "success", "message": "Your financial data and conversational memory have been reset."})
+            except Exception as fs_err:
+                sys.stderr.write(f"[Firestore] Error resetting data for {uid}: {fs_err}\n")
+                self._send_json({"error": "Database service unavailable."}, status=500)
             return
 
         self.send_error(404, "Endpoint not found")
@@ -604,7 +819,8 @@ class BudgetAgentHTTPRequestHandler(BaseHTTPRequestHandler):
 # ---------------------------------------------------------------------------
 def run_server(port=PORT):
     server_address = ("", port)
-    httpd = HTTPServer(server_address, BudgetAgentHTTPRequestHandler)
+    httpd = ThreadingHTTPServer(server_address, BudgetAgentHTTPRequestHandler)
+    httpd.daemon_threads = True
     print("\n==================================================================")
     print(f">> Personal Budget Assistant Web App running at: http://localhost:{port}")
     print(f"   Open your browser and navigate to: http://localhost:{port}")
