@@ -1,0 +1,6 @@
+# Core Firebase Admin SDK & Cloud Firestore persistence (used by database.py and web_server.py)
+firebase-admin>=7.0.0
+
+# Optional Streamlit Web UI (used by app.py)
+streamlit>=1.30.0
+pandas>=2.0.0

@@ -1,0 +1,52 @@
+# Python bytecode and caches
+__pycache__/
+*.py[cod]
+*$py.class
+*.pyc
+
+# Virtual environments
+.venv/
+venv/
+env/
+ENV/
+
+# Environment variables & secrets
+.env
+.env.*
+*.env
+
+# Firebase Admin & Service Account private credentials
+firebase/*.json
+firebase/**/*.json
+firebase/serviceAccountKey*.json
+*serviceAccount*.json
+serviceAccountKey*.json
+*-firebase-adminsdk-*.json
+firebase-credentials*.json
+*.pem
+*.key
+*.p12
+
+# IDE & OS temporary files
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+.DS_Store
+Thumbs.db
+
+# Jupyter Notebook checkpoints
+.ipynb_checkpoints/
+
+# Local logs & temporary files
+*.log
+logs/
+tmp/
+temp/
+*.tmp
+*.bak
+
+# Backup & archive files
+*.zip
+PersonalBudgetAssistant_Final.zip
